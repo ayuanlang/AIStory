@@ -1419,10 +1419,20 @@ async def execute_scene_analysis_flow_node(
                 )
                 result = None
                 max_attempts = len(api_attempts)
+                previous_output = ""
+                original_text = str(raw_payload.get("text") or "")
                 for attempt, api_id in enumerate(api_attempts, start=1):
                     payload = dict(raw_payload)
                     if api_id > 0:
                         payload["system_api_id"] = api_id
+                    if str(previous_output or "").strip():
+                        from app.services.continuation_prompt import append_previous_output
+
+                        payload["text"] = append_previous_output(
+                            original_text,
+                            previous_output,
+                            detail="上一次没有写完。下面是已生成全文。从断处补完，不要另起一套。",
+                        )
                     switched = api_id > 0 and api_id != original_api_id
                     if switched:
                         logger.info(
@@ -1440,6 +1450,8 @@ async def execute_scene_analysis_flow_node(
                         async_mode="0",
                     )
                     result_text = _extract_analysis_text_from_result(result)
+                    if str(result_text or "").strip():
+                        previous_output = result_text
                     body_ok = list_reextract or scoped_node_body_usable(result_text)
                     markers_ok = True
                     if node_key == "scene_split" and not list_reextract:

@@ -310,11 +310,12 @@ async def generate_project_story_dna_global(
                 episodes_count=int(episodes_count),
                 llm_config=llm_config,
                 user_id=user_id,
-                fill_system=None if check_outlines else (emotion_driven_episode_fill_system() if emotion_driven else None),
-                registry_block="" if check_outlines else registry_block,
-                reference_block="" if check_outlines else fill_reference_block,
-                source_user_prompt=user_prompt if check_outlines else "",
-                source_system=sys_prompt if check_outlines else None,
+                fill_system=emotion_driven_episode_fill_system() if emotion_driven else None,
+                registry_block=registry_block,
+                reference_block=fill_reference_block,
+                framework_block=format_story_creative_input_block(outline_source),
+                source_user_prompt=user_prompt,
+                source_system=sys_prompt,
             )
             generated_payload = {"content": generated_md, "usage": fill_usage}
             fill_usage = merge_usage({}, fill_usage)
@@ -344,6 +345,9 @@ async def generate_project_story_dna_global(
                 fill_system=emotion_driven_episode_fill_system() if emotion_driven else None,
                 registry_block=registry_block,
                 reference_block=fill_reference_block,
+                framework_block=format_story_creative_input_block(outline_source),
+                source_user_prompt=user_prompt,
+                source_system=sys_prompt,
             )
             fill_usage = merge_usage({}, fill_usage)
     except Exception as e:

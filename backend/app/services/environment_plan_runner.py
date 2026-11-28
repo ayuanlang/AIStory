@@ -317,6 +317,7 @@ async def _call_environment_plan_episode(
         }
     )
     last_error = "ENVIRONMENT_PLAN_COMPLETION_MARKER_MISSING"
+    previous_output = ""
     original_api_id, api_attempts = build_script_analysis_retry_api_attempts(
         db,
         payload.get("function_name") or "script_analysis",
@@ -328,6 +329,14 @@ async def _call_environment_plan_episode(
         attempt_payload = dict(payload)
         if api_id > 0:
             attempt_payload["system_api_id"] = api_id
+        if str(previous_output or "").strip():
+            from app.services.continuation_prompt import append_previous_output
+
+            attempt_payload["text"] = append_previous_output(
+                episode_input,
+                previous_output,
+                detail="上一次环境规划没有写完。下面是已生成全文。从断处补完，不要另起一套。",
+            )
         result = await analyze_scene(
             AnalyzeSceneRequest(**attempt_payload),
             current_user=current_user,
@@ -335,6 +344,7 @@ async def _call_environment_plan_episode(
             async_mode="0",
         )
         raw_text = _extract_analysis_text_from_result(result)
+        previous_output = raw_text if str(raw_text or "").strip() else previous_output
         patch_text = _strip_required_completion_marker(raw_text, _ENVIRONMENT_COMPLETION_MARKER)
         gap = ""
         if scoped_node_body_usable(patch_text):

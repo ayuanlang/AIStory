@@ -1766,23 +1766,10 @@ async def execute_analyze_scene(
             )
 
         logger.info(f"Analyzing scene for user {current_user_id} with model {config.get('model')}")
-        # Auto-continue if provider truncates or the stream drops after yielding partial content.
-        # Important: keep continuation prompts small (do NOT send the entire prior output back)
-        # to avoid blowing up prompt size / hitting context window.
-        # Token cap is controlled by provider/model config; local continuation only keeps a high safety ceiling.
+        # Auto-continue keeps the original messages and the full text already written.
         requested_max_segments = max(1, _to_int(cfg_obj.get("continuation_max_segments")) or 12)
         max_segments = min(_ANALYZE_SCENE_CONTINUATION_SEGMENT_HARD_CAP, requested_max_segments)
-        tail_chars = 1600
         from app.services.continuation_prompt import previous_output_notice
-
-        continuation_instruction_tpl = (
-            previous_output_notice()
-            + "\n\n上次输出：\n{suffix}"
-        )
-        continuation_instruction_incomplete_tpl = (
-            previous_output_notice(detail="还缺这些部分，必须补上：{missing_sections}。")
-            + "\n\n上次输出：\n{suffix}"
-        )
 
 
         async def _run_loop(target_messages):
@@ -1799,12 +1786,6 @@ async def execute_analyze_scene(
             llm_fallback_warnings_loop: List[str] = []
 
             current_messages = list(target_messages)
-            system_only_messages = []
-            try:
-                if target_messages and isinstance(target_messages[0], dict) and target_messages[0].get("role") == "system":
-                    system_only_messages = [target_messages[0]]
-            except Exception:
-                system_only_messages = []
 
             for seg_idx in range(1, max_segments + 1):
                 llm_resp = await _await_analyze_scene_segment(current_messages, config)
@@ -1890,21 +1871,21 @@ async def execute_analyze_scene(
                 if not raw_part.strip():
                     break
 
-                # Ask for continuation; include only a short suffix of the accumulated output.
-                suffix = accumulated[-tail_chars:] if len(accumulated) > tail_chars else accumulated
                 continuation_reason = "length"
+                missing_detail = ""
                 if continue_due_to_structure:
                     continuation_by_structure_loop += 1
                     continuation_reason = "missing_required_sections"
-                    continuation_instruction = continuation_instruction_incomplete_tpl.format(
-                        missing_sections=", ".join(missing_sections),
-                        suffix=suffix,
-                    )
+                    missing_detail = "还缺这些部分，必须补上：" + ", ".join(missing_sections) + "。"
                 elif continue_due_to_incomplete:
                     continuation_reason = "incomplete_stream"
-                    continuation_instruction = continuation_instruction_tpl.format(suffix=suffix)
-                else:
-                    continuation_instruction = continuation_instruction_tpl.format(suffix=suffix)
+                continuation_instruction = previous_output_notice(
+                    detail=(
+                        "已生成部分是上一条助手消息的全文，不是节选。"
+                        + missing_detail
+                        + "从它的最后一个字接着写。"
+                    ),
+                )
 
                 continuation_reason_counts_loop[continuation_reason] = int(continuation_reason_counts_loop.get(continuation_reason) or 0) + 1
 
@@ -1918,10 +1899,9 @@ async def execute_analyze_scene(
                     len(accumulated),
                 )
 
-                # MUST re-send the whole script (target_messages) so the model knows the story.
-                # Do NOT drop the user message, otherwise it will hallucinate the ending.
+                # Original system and user injection stay. The assistant turn is the full draft.
                 current_messages = list(target_messages) + [
-                    {"role": "assistant", "content": suffix},
+                    {"role": "assistant", "content": accumulated},
                     {"role": "user", "content": continuation_instruction},
                 ]
 

@@ -3354,12 +3354,10 @@ class LLMService:
         if max_segments <= 1:
             return first_result
 
-        tail_chars = min(3000, max(400, self._to_positive_int(cfg.get("continuation_tail_chars"), 1600)))
         from app.services.continuation_prompt import previous_output_notice
 
-        continuation_instruction_tpl = (
-            previous_output_notice()
-            + "\n\n上次输出：\n{suffix}"
+        continuation_instruction = previous_output_notice(
+            detail="已生成部分是上一条助手消息的全文，不是节选。从它的最后一个字接着写。",
         )
 
         first_raw = first_result.get("raw_content")
@@ -3388,23 +3386,12 @@ class LLMService:
         }]
         continuation_stopped_by_max_segments = False
 
-        system_only_messages: List[Dict[str, Any]] = []
-        try:
-            if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
-                system_only_messages = [messages[0]]
-        except Exception:
-            system_only_messages = []
-
-        current_messages = list(messages)
         for seg_idx in range(2, max_segments + 1):
             if not self._is_length_limited_finish_reason(finish_reason):
                 break
 
-            suffix = accumulated_raw[-tail_chars:] if len(accumulated_raw) > tail_chars else accumulated_raw
-            continuation_instruction = continuation_instruction_tpl.format(suffix=suffix)
-            base_messages = system_only_messages or list(messages)
-            current_messages = list(base_messages) + [
-                {"role": "assistant", "content": suffix},
+            current_messages = list(messages) + [
+                {"role": "assistant", "content": accumulated_raw},
                 {"role": "user", "content": continuation_instruction},
             ]
 

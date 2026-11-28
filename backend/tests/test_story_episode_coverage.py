@@ -93,6 +93,40 @@ def test_gap_fill_submits_original_prompt_and_inserts_in_order(monkeypatch):
     assert usage["total_tokens"] == 8
 
 
+def test_fill_without_original_prompt_still_injects_framework(monkeypatch):
+    calls = []
+
+    async def _fake(user_prompt, system_prompt, config, image_urls=None, video_urls=None, **kwargs):
+        calls.append({"user": user_prompt, "system": system_prompt})
+        return {
+            "content": "[EPISODE_BLOCK_START:EP01]\n- EP01 正文\n[EPISODE_BLOCK_END:EP01]",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+
+    monkeypatch.setattr(
+        "app.services.story_episode_coverage.llm_service.generate_content_with_fallback",
+        _fake,
+    )
+
+    async def _run():
+        return await ensure_story_episode_blocks(
+            "",
+            episodes_count=1,
+            llm_config={},
+            registry_block="[剧本框架五栏]",
+            framework_block="节拍01 开场画面: 陆致远在办公室醒来",
+        )
+
+    merged, _usage = asyncio.run(_run())
+    assert len(calls) == 1
+    assert "节拍01 开场画面: 陆致远在办公室醒来" in calls[0]["user"]
+    assert "剧本框架五栏" in calls[0]["user"]
+    assert "只留拍名或阶名、换成另一件事，不交" in calls[0]["user"]
+    assert "只写拍名和收完" not in calls[0]["system"]
+    assert "这一拍的人和事写进摘要" in calls[0]["system"]
+    assert missing_episode_numbers(merged, 1) == []
+
+
 def test_fill_continues_until_every_episode_is_closed(monkeypatch):
     calls = []
 

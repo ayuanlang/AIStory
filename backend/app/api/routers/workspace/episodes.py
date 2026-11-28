@@ -1002,13 +1002,17 @@ async def generate_episode_story_dna(
     )
     from app.services.story_generator_llm import (  # noqa: E402
         format_outline_registry_block,
+        format_story_creative_input_block,
         prefill_source_for_outline,
     )
 
     outline_source = prefill_source_for_outline(req, project.global_info or {})
     registry_block = format_outline_registry_block(outline_source)
+    framework_block = ""
     if mode == "global" and prompt_filename != "promo_generator_global.txt":
+        framework_block = format_story_creative_input_block(outline_source)
         sys_prompt = f"{sys_prompt.rstrip()}\n\n{registry_block}\n"
+        user_prompt_body += f"\n{framework_block}\n"
     user_prompt_body += f"\n{registry_block}\n"
     from app.services.script_mode_helpers import (  # noqa: E402
         emotion_driven_episode_fill_system,
@@ -1110,6 +1114,9 @@ async def generate_episode_story_dna(
                 user_id=int(current_user.id),
                 fill_system=emotion_driven_episode_fill_system() if emotion_driven_framework else None,
                 registry_block=registry_block,
+                framework_block=framework_block,
+                source_user_prompt=user_prompt,
+                source_system=sys_prompt,
             )
             fill_usage = merge_usage({}, fill_usage)
     except Exception as e:

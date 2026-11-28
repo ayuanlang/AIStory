@@ -4167,7 +4167,6 @@ def _clean_subskill_llm_config(raw: Any) -> Optional[Dict[str, Any]]:
 _BEAT_CONTINUATION_PROMPTS = frozenset(
     {DRAMA_PROMPT, COMBAT_PROMPT, WORLD_LAYOUT_PROMPT, FRAMING_PROMPT, STAGING_PROMPT}
 )
-_BEAT_CONTINUATION_TAIL = 3
 _BEAT_CONTINUATION_ROUNDS = 3
 _BEAT_STREAM_END_TOKEN = "[BEAT_STREAM_END]"
 _SCENE_END_RE = re.compile(r"`?\[SCENE_END(?::[^\]]+)?\]`?", re.IGNORECASE)
@@ -4317,10 +4316,9 @@ def build_beat_continuation_input(
 ) -> str:
     label = _subskill_action_label(prompt_file)
     marker = _SUBSKILL_COMPLETION_MARKERS[prompt_file]
-    tail = kept[-_BEAT_CONTINUATION_TAIL:]
-    shown = "\n\n".join(raw for _beat_id, raw in tail)
+    shown = "\n\n".join(raw for _beat_id, raw in kept)
     task = (
-        f"从 Beat {resume_beat_id} 接着写，不要重复下面这几拍，也不要改写已经完成的拍。"
+        f"从 Beat {resume_beat_id} 接着写，不要重复下面这些拍，也不要改写已经完成的拍。"
         f"按原格式只返回后续 Beat，每拍用 [BEAT_START:n] 到 [BEAT_END:n]。"
         f"本场写完后补上结束标签 {marker}。"
     )
@@ -4330,7 +4328,7 @@ def build_beat_continuation_input(
         scene_input,
         shown,
         detail=(
-            f"上一次{label}没有写完。下面是已完成的最后 {len(tail)} 个 Beat。\n"
+            f"上一次{label}没有写完。下面是已经写完的全部 {len(kept)} 个 Beat。\n"
             f"{task}\n"
             "只返回续写，不要重写场头。"
         ),
@@ -4602,9 +4600,18 @@ async def _call_scene_subskill(
         scene_id,
     )
     retry_note = ""
+    previous_output = ""
     for attempt, api_id in enumerate(api_attempts, start=1):
         request_input = _with_framing_visible_opening(prompt_file, scene_input)
-        if retry_note:
+        if str(previous_output or "").strip():
+            from app.services.continuation_prompt import append_previous_output
+
+            request_input = append_previous_output(
+                scene_input,
+                previous_output,
+                detail=retry_note or "上一次这一场没有写完。下面是已生成的全文。从断处补完，不要另起一套。",
+            )
+        elif retry_note:
             request_input = f"{scene_input.rstrip()}\n\n{retry_note}"
         request = _build_subskill_request(
             base_payload,
@@ -4745,6 +4752,7 @@ async def _call_scene_subskill(
                 failure_code = "SCENE_SUBSKILL_OUTPUT_INVALID"
         end_shell = (not text) or _subskill_output_is_end_shell(text)
         retry_note = _end_shell_retry_note(prompt_file, scene_id) if end_shell else ""
+        previous_output = text if str(text or "").strip() else ""
         retry_reason = (
             f"{_subskill_action_label(prompt_file)}只返回了结束标签"
             if end_shell

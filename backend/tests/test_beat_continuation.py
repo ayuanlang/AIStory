@@ -84,7 +84,7 @@ def test_incomplete_staging_beat_is_rewritten_not_duplicated():
     assert "[STAGING_ENV_OUTPUT_END]" in merged
 
 
-def test_continuation_input_uses_only_the_last_three_finished_beats():
+def test_continuation_input_keeps_the_scene_and_every_finished_beat():
     kept = [(str(index), _framing_beat(index)) for index in range(1, 6)]
     text = build_beat_continuation_input(
         "场头原文",
@@ -92,11 +92,12 @@ def test_continuation_input_uses_only_the_last_three_finished_beats():
         "6",
         FRAMING_PROMPT,
     )
-    assert "[BEAT_START:1]" not in text
-    assert "[BEAT_START:2]" not in text
+    assert "[BEAT_START:1]" in text
+    assert "[BEAT_START:2]" in text
     assert "[BEAT_START:3]" in text
     assert "[BEAT_START:4]" in text
     assert "[BEAT_START:5]" in text
+    assert "全部 5 个 Beat" in text
     assert "从 Beat 6 接着写" in text
     assert "场头原文" in text
     assert "不是本次输入" in text
