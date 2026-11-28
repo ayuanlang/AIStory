@@ -11,6 +11,7 @@ from app.services.episode_script_prompt import (
     build_trailer_generation_prompt_block,
     clamp_plot_title,
     format_trailer_episode_title,
+    prepare_trailer_writer_skill,
     resolve_trailer_sample_range,
     rewrite_script_heading,
 )
@@ -236,6 +237,36 @@ def test_series_ip_note_uses_the_same_range():
     assert "世界背景" in note
     assert "全集高光" in note
     assert "信念对撞" in note
+
+
+def test_trailer_uses_the_full_writer_skill_and_the_complete_outline():
+    skill = "执笔规则开头\n" + ("规则。\n" * 4000) + "# {episode_number}-{episode_title}\n" + ("尾部规则。\n" * 4000)
+    prepared = prepare_trailer_writer_skill(skill)
+    assert prepared.startswith("执笔规则开头")
+    assert "尾部规则。" in prepared
+    assert len(prepared) >= len(skill) - 40
+    assert "# {episode_number}-{episode_title}" not in prepared
+    assert "# 预告-{不超过8字的剧情短题}" in prepared
+    assert "后部省略" not in prepared
+
+    source = {"logline": "林一要留证。"}
+    framework = "\n".join([
+        "## 9) 分集规划",
+        "[EPISODE_BLOCK_START:EP02]",
+        "- EP02 码头交牌",
+        "[EPISODE_BLOCK_END:EP02]",
+        "[EPISODE_BLOCK_START:EP01]",
+        "- EP01 晨会留证",
+        "[EPISODE_BLOCK_END:EP01]",
+    ])
+    block = build_framework_prompt_block(framework, source, trailer=True)
+    assert "【全部分集大纲】" in block
+    assert "不是生成单集" in block
+    assert "EP01 晨会留证" in block
+    assert "EP02 码头交牌" in block
+    assert "只保留第 9 节" not in block
+    episode_block = build_framework_prompt_block(framework, source, trailer=False)
+    assert "只保留第 9 节" in episode_block
 
 
 def test_trailer_call_puts_story_ahead_of_the_writer_skill():

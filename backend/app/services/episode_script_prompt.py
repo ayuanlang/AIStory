@@ -203,14 +203,27 @@ def dedupe_framework_against_prefill(framework_md: str, source: Any) -> str:
     return "\n".join(kept_lines)
 
 
-def build_framework_prompt_block(framework_md: str, source: Any) -> str:
-    """Framework input for script generation, with prefill repeats removed."""
+def build_framework_prompt_block(framework_md: str, source: Any, *, trailer: bool = False) -> str:
+    """Framework input for script generation, with prefill repeats removed.
+
+    A trailer is not one episode. It receives the finished outline of every episode.
+    """
     raw = str(framework_md or "").strip()
     if not raw:
         return ""
+    if structured_prefill_has_text(source):
+        body = dedupe_framework_against_prefill(raw, source).strip() or raw
+    else:
+        body = raw
+    if trailer:
+        return (
+            "【全部分集大纲】\n"
+            "这是最后完整的全部分集大纲，每一集都在下面。预告不是生成单集，从这些集里选高潮，不要只取其中一集。\n"
+            "剧本框架和这份分集大纲都要落实。全局事实以剧本框架为准。和剧本框架重复的句子已经从这里删去。\n\n"
+            f"{body}\n\n"
+        )
     if not structured_prefill_has_text(source):
         return f"{raw}\n\n"
-    body = dedupe_framework_against_prefill(raw, source).strip() or raw
     return (
         "【分集大纲 — 只保留第 9 节】\n"
         "剧本框架和这份分集大纲都要落实。全局事实以剧本框架为准。和剧本框架重复的句子已经从这里删去。\n"
@@ -377,6 +390,14 @@ def format_trailer_episode_title(
 # context window before the story is read, and the model asks for an outline it
 # already had. Trailer calls keep the injected story, then as many rules as fit.
 TRAILER_CALL_BUDGET_CHARS = 96000
+
+
+def prepare_trailer_writer_skill(skill: str) -> str:
+    """Same writer skill as episode script generation. Only the single-episode H1 changes."""
+    return str(skill or "").replace(
+        "# {episode_number}-{episode_title}",
+        "# 预告-{不超过8字的剧情短题}",
+    )
 
 
 def trailer_call_system_prompt() -> str:

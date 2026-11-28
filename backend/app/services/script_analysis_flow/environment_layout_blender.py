@@ -160,10 +160,6 @@ for item in list(MADE):
     inward = inward.normalized()
     if item["state"] in {{"半开", "half"}}:
         swing_half(item, -inward)
-    else:
-        shift = min(item["along_east"], item["along_north"]) / 2 + 0.02
-        item["obj"].location.x += inward.x * shift
-        item["obj"].location.y += inward.y * shift
 
 bpy.context.view_layer.update()
 
@@ -379,7 +375,7 @@ def rear_of(axis, sign):
     for item in MADE:
         if not still_here(item) or id(item) in seen:
             continue
-        if item["kind"] in {{"door", "window", "furniture"}} and any(on_wall(item, host) for host in chosen if host["kind"] == "wall"):
+        if item["kind"] in {{"door", "window", "furniture", "screen"}} and any(on_wall(item, host) for host in chosen if host["kind"] == "wall"):
             chosen.append(item)
             seen.add(id(item))
     return chosen
@@ -392,6 +388,15 @@ def central_subject():
         return None
     return min(items, key=lambda item: (item["east"] - origin[0]) ** 2 + (item["north"] - origin[1]) ** 2)
 
+def stay_inside(cam_axis, near, far, component):
+    inset = 0.55
+    a = near + component * inset
+    b = far - component * inset
+    low, high = (a, b) if a <= b else (b, a)
+    if low >= high:
+        return (near + far) / 2.0
+    return min(max(cam_axis, low), high)
+
 def interior_pose(look):
     near, far, width, floor_top, height, sideways = opening_for(look)
     ceil = floor_top + height
@@ -400,7 +405,8 @@ def interior_pose(look):
     component = look.y if abs(look.y) > 0.5 else look.x
     if subject is None:
         dist = fill_distance(width, height)
-        return near - component * dist, cam_z, far, cam_z, sideways
+        cam_axis = stay_inside(near - component * dist, near, far, component)
+        return cam_axis, cam_z, far, cam_z, sideways
     if abs(look.y) > 0.5:
         front = subject["north"] - math.copysign(subject["along_north"] / 2.0, look.y)
     else:
@@ -423,7 +429,7 @@ def interior_pose(look):
         ang_ceil = math.atan((ceil - cam_z) / d_far)
         if ang_ceil - ang_floor < (2.0 * half_v) - 0.16:
             aim_z = cam_z + math.tan((ang_ceil + ang_floor) / 2.0) * d_far
-            return cam_axis, cam_z, far, aim_z, sideways
+            return stay_inside(cam_axis, near, far, component), cam_z, far, aim_z, sideways
     for step in range(0, 48):
         stand = -0.4 + step * 0.18
         cam_axis, d_front, d_far = measure(stand)
@@ -433,9 +439,10 @@ def interior_pose(look):
         ang_ceil = math.atan((ceil - cam_z) / d_far)
         if ang_ceil - ang_front < (2.0 * half_v) - 0.08:
             aim_z = cam_z + math.tan((ang_ceil + ang_front) / 2.0) * d_far
-            return cam_axis, cam_z, far, aim_z, sideways
+            return stay_inside(cam_axis, near, far, component), cam_z, far, aim_z, sideways
     dist = fill_distance(width, height)
-    return near - component * dist, cam_z, far, cam_z, sideways
+    cam_axis = stay_inside(near - component * dist, near, far, component)
+    return cam_axis, cam_z, far, cam_z, sideways
 
 posts = []
 all_views = (

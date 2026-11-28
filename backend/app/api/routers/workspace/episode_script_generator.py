@@ -42,11 +42,10 @@ from app.services.episode_script_output import (  # noqa: E402,F401
 )
 from app.services.project_season import format_project_season_prompt  # noqa: E402,F401
 from app.services.episode_script_prompt import (  # noqa: E402,F401
-    assemble_trailer_call_prompts,
     build_framework_prompt_block,
     build_structured_prefill_prompt_block,
     build_trailer_generation_prompt_block,
-    build_trailer_story_packet,
+    prepare_trailer_writer_skill,
     clamp_plot_title,
     format_trailer_episode_title,
     resolve_episode_generation_guidance_for_prompt,
@@ -1680,7 +1679,11 @@ async def generate_project_episode_scripts_from_global_framework(
             else ""
         )
         prefill_block = build_structured_prefill_prompt_block(gi_story_input, trailer=call_is_trailer)
-        framework_block = build_framework_prompt_block(global_md, gi_story_input)
+        framework_block = build_framework_prompt_block(
+            global_md,
+            gi_story_input,
+            trailer=call_is_trailer,
+        )
         trailer_outline_line = (
             "【全局故事大纲】【分集规划】以下正文就是这两份，已经提供。\n"
             if call_is_trailer
@@ -1753,39 +1756,11 @@ async def generate_project_episode_scripts_from_global_framework(
         else:
             episode_llm_config = llm_config
         if call_is_trailer:
-            # The full writer skill is ~250k characters and was sent as the system
-            # prompt ahead of this story, so the model only saw the skill and asked
-            # for an outline that was already in the user message.
-            story_packet = build_trailer_story_packet(
-                project_title=project_title,
-                season_line=format_project_season_prompt(getattr(req, "season_occurrence", None), gi),
-                episode_from=int(ep_data.get("trailer_episode_from") or 1),
-                episode_to=int(ep_data.get("trailer_episode_to") or target_n or 1),
-                focus=str(ep_data.get("trailer_focus") or ""),
-                extra_notes=str(req.extra_notes or ""),
-                prefill_source=gi_story_input,
-                framework_md=global_md,
-                character_canon_md=character_canon_md,
-                relationships=relationships,
+            user_prompt += (
+                "现在写这条预告。这不是生成单集。执笔用剧本生成的同一套技能。"
+                "上面的【全部分集大纲】是最后完整的全部分集，从第一集到最后一集。不要再向用户索取。\n"
             )
-            trailer_rules = "\n\n".join(
-                part.strip()
-                for part in (
-                    series_ip_block,
-                    trailer_block,
-                    episode_product_specs_block,
-                    script_title_policy_block,
-                    generation_scope_block,
-                    episode_title_policy_block,
-                )
-                if str(part or "").strip()
-            )
-            sys_prompt_episode, user_prompt = assemble_trailer_call_prompts(
-                story_packet=story_packet,
-                trailer_rules=trailer_rules,
-                writer_skill=sys_prompt,
-                reference_block=reference_plot_block,
-            )
+            sys_prompt_episode = prepare_trailer_writer_skill(sys_prompt)
         else:
             user_prompt += "Write the episode script draft now."
             try:

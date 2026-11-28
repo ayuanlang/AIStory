@@ -1019,3 +1019,41 @@ def test_full_face_gate_does_not_blank_the_facing_view():
     south = dark((16, 376, 624, 704))
     west = dark((656, 376, 1264, 704))
     assert min(north, east, south, west) > 200, (north, east, south, west)
+
+
+TALL_OFFICE_SCRIPT = "\n".join([
+    "FOCAL_MM = 24",
+    'mass("地毯", "floor", east=0, north=0, along_east=12.0, along_north=14.0, height=0.04, bottom=0)',
+    'mass("天花", "ceiling", east=0, north=0, along_east=12.0, along_north=14.0, height=0.08, bottom=9.6)',
+    'mass("办公桌", "furniture", east=0, north=0, along_east=2.8, along_north=1.4, height=0.75, bottom=0, face="上")',
+    'mass("沙发", "furniture", east=0, north=-1.15, along_east=2.0, along_north=0.9, height=0.9, bottom=0, face="北")',
+    'mass("北墙", "wall", east=0, north=7.0, along_east=12.0, along_north=0.3, height=9.6, bottom=0)',
+    'mass("壁挂宽屏", "screen", east=0, north=6.85, along_east=4.0, along_north=0.06, height=2.25, bottom=1.0, face="南")',
+    'mass("东墙", "wall", east=6.0, north=0, along_east=0.3, along_north=14.0, height=9.6, bottom=0)',
+    'mass("大门", "door", east=5.85, north=0, along_east=0.06, along_north=1.6, height=2.4, bottom=0, state="全关")',
+    'mass("南墙", "wall", east=0, north=-7.0, along_east=12.0, along_north=0.3, height=9.6, bottom=0)',
+    'mass("西墙", "wall", east=-6.0, north=0, along_east=0.3, along_north=14.0, height=9.6, bottom=0)',
+    'mass("落地窗", "window", east=-5.85, north=0, along_east=0.06, along_north=10.0, height=9.6, bottom=0, state="全关")',
+])
+
+
+def test_tall_room_south_view_is_not_the_rear_screen():
+    from app.services.script_analysis_flow.environment_layout_blender import (
+        LayoutRenderError,
+        blender_executable,
+        render_white_model,
+    )
+    try:
+        blender_executable()
+    except LayoutRenderError:
+        return
+    binary = render_white_model(TALL_OFFICE_SCRIPT)
+    from PIL import Image
+    import io
+    gray = Image.open(io.BytesIO(binary)).convert("L")
+
+    def dark(box):
+        return sum(1 for value in gray.crop(box).getdata() if value < 80)
+
+    south = dark((16, 376, 624, 704))
+    assert south > 200, south
