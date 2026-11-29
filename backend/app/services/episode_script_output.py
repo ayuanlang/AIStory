@@ -412,6 +412,44 @@ _FALSE_MISSING_MARKERS = (
 )
 
 
+def outline_locked_cast(outline: str) -> tuple[list[str], list[str]]:
+    """Names and places locked on this episode's 名 and 空间 rows."""
+    names: list[str] = []
+    places: list[str] = []
+    for line in str(outline or "").splitlines():
+        name_match = re.search(r"\*\*名\*\*\s*[：:]\s*(.+)", line)
+        if name_match:
+            names = [
+                part.strip()
+                for part in re.split(r"[、,，]", name_match.group(1))
+                if part.strip()
+            ]
+        place_match = re.search(r"\*\*空间\*\*\s*[：:]\s*(.+)", line)
+        if place_match:
+            places = []
+            for chunk in re.split(r"[；;]", place_match.group(1)):
+                place = re.split(r"[|｜]", chunk, maxsplit=1)[0].strip()
+                if place and not place.startswith("占用"):
+                    places.append(place)
+    return names, places
+
+
+def outline_fidelity_gaps(script: str, outline: str) -> list[str]:
+    """Report outline people and places the script never uses."""
+    names, places = outline_locked_cast(outline)
+    if not names and not places:
+        return []
+    body = str(script or "")
+    gaps: list[str] = []
+    for name in names:
+        if name not in body:
+            gaps.append(f"人={name}")
+    for place in places:
+        if place not in body:
+            gaps.append(f"地={place}")
+    return gaps
+
+
 def is_false_missing_materials_claim(message: str, user_prompt: str = "") -> bool:
     """The outline is already under 【本集集号】. A 未提供 stop is not a real gap."""
     if "【本集集号】" not in str(user_prompt or ""):

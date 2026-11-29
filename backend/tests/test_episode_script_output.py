@@ -3,6 +3,7 @@ from app.services.episode_script_output import (
     extract_official_episode_script,
     is_acceptable_episode_script_markdown,
     is_false_missing_materials_claim,
+    outline_fidelity_gaps,
     script_not_done_message,
 )
 from app.services.episode_script_prompt import build_episode_story_front
@@ -306,6 +307,22 @@ def test_refusal_to_write_becomes_a_detectable_marker():
         + "\n[EPISODE_SCRIPT_OUTPUT_END]"
     )
     assert script_not_done_message(wrapped) is None
+
+
+def test_wrong_cast_is_an_outline_fidelity_gap():
+    outline = (
+        "- **名**：陆沉、楚薇\n"
+        "- **空间**：城市高空战道｜占用=首现；集团总裁办｜占用=首现\n"
+    )
+    wrong = "沈砚在主簿书房核对青铜印匣，顾沉拦住去路。"
+    assert outline_fidelity_gaps(wrong, outline) == [
+        "人=陆沉",
+        "人=楚薇",
+        "地=城市高空战道",
+        "地=集团总裁办",
+    ]
+    right = "陆沉驾驶飞行器穿过城市高空战道，在集团总裁办看向楚薇。"
+    assert outline_fidelity_gaps(right, outline) == []
 
 
 def test_story_front_carries_the_headings_and_a_missing_claim_is_false():

@@ -1692,11 +1692,22 @@ async def generate_project_episode_scripts_from_global_framework(
         episode_outline = ""
         if not call_is_trailer:
             episode_outline = extract_episode_block_from_global_framework(global_md, int(idx))
+        if call_is_trailer or not str(episode_outline or "").strip():
+            dna_for_writer = framework_block
+        else:
+            dna_for_writer = (
+                "全剧逻辑在下面，用来核对，不另写一套故事。\n"
+                "本集正文只演上面【这一集分集大纲】的人、地方和因为、所以、但是。\n"
+                "前面各集已经发生的事接着写：不改已锁的人、事、时间和交接，也不把那些情节再演一遍。\n"
+                "后面各集的事不提前演。下一集要接的钩子用本集观众行的再看。\n"
+                "技能里的顾沉、苏曼、周骁只是写法示例，不是本集的人。\n\n"
+                f"{framework_block}"
+            )
         story_front = build_episode_story_front(
             episode_label="预告片" if call_is_trailer else str(idx),
             episode_outline=episode_outline,
             prefill_block=prefill_block,
-            framework_block=framework_block,
+            framework_block=dna_for_writer,
         )
         user_prompt = (
             f"{story_front}"
@@ -1768,7 +1779,8 @@ async def generate_project_episode_scripts_from_global_framework(
             writer_rules = prepare_trailer_writer_skill(sys_prompt)
         else:
             user_prompt += (
-                "本条开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是这一集的大纲和集号。"
+                "本条开头的【本集集号】【这一集分集大纲】是这一集要写的正文。"
+                "Global Story DNA 是全剧逻辑，用来核对前后：前面已经发生的接着写，不改，也不再讲一遍；后面各集不提前演。"
                 "按系统提示里的剧本生成技能写这一集。不要再向用户索取。不要返回停笔行，不要写成未提供。\n"
             )
             try:
@@ -1777,8 +1789,10 @@ async def generate_project_episode_scripts_from_global_framework(
                 writer_rules = sys_prompt
         sys_prompt_episode = (
             "你正在按剧本生成执笔技能写这一集。下面整份技能必须执行，不能跳过，不能改成场次梗概。\n"
-            "用户消息开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是大纲和集号。\n"
-            "直接按技能写剧本。禁止回复未提供。禁止返回停笔行。\n\n"
+            "用户消息里的【这一集分集大纲】是这一集要演的人和事。名行里的人、空间行里的地方、摘要的因为所以但是必须写进正文。\n"
+            "Global Story DNA 是全剧逻辑。前面各集已经发生的接着写，不改已锁事实，也不把前面的情节再讲一遍。后面各集不提前演。\n"
+            "技能里的顾沉、苏曼、周骁只是写法示例，禁止写进正文。禁止另编人物、地点或案件。\n"
+            "直接按技能写这一集。禁止回复未提供。禁止返回停笔行。\n\n"
             + writer_rules
         )
 
@@ -1840,6 +1854,41 @@ async def generate_project_episode_scripts_from_global_framework(
             not_done = script_not_done_message(content)
             if not_done:
                 raise RuntimeError(not_done)
+            if not call_is_trailer and str(episode_outline or "").strip():
+                from app.services.episode_script_output import outline_fidelity_gaps  # noqa: E402
+
+                gaps = outline_fidelity_gaps(content, episode_outline)
+                if gaps:
+                    logger.warning(
+                        "[generate_episode_scripts] OUTLINE_FIDELITY_RETRY episode_number=%s missing=%s",
+                        idx,
+                        "、".join(gaps),
+                    )
+                    rewrite_user = (
+                        "上一稿作废。它没有按本集分集大纲写。\n"
+                        "正文只能使用下面名行里的人、空间行里的地方，以及摘要的因为、所以、但是和对白种子。\n"
+                        "对照全剧：前面各集已经发生的不改、不复述；后面各集不提前演。\n"
+                        "禁止使用技能示例里的顾沉、苏曼、周骁。禁止另写一套人物、地点或案件。\n"
+                        f"上一稿缺了：{'、'.join(gaps)}\n\n"
+                        f"【本集集号】\n{idx}\n\n"
+                        f"【这一集分集大纲】\n{episode_outline}\n\n"
+                        f"Global Story DNA\n{framework_block}\n"
+                    )
+                    rewritten = await generate_markdown_with_retry(
+                        user_prompt=rewrite_user,
+                        sys_prompt=sys_prompt_episode,
+                        llm_config=sanitize_script_generation_llm_config_text_only(episode_llm_config),
+                        strict_markdown=(req.strict_markdown is not False),
+                        require_h1=True,
+                        return_meta=True,
+                    )
+                    content = str((rewritten or {}).get("content") or "").strip() or content
+                    gaps = outline_fidelity_gaps(content, episode_outline)
+                    if gaps:
+                        raise RuntimeError(
+                            "[SCRIPT_NOT_DONE]原因=正文没有写进本集大纲锁定的："
+                            + "、".join(gaps)
+                        )
             series_episode_summary = ""
             if series_ip_mode and not call_is_trailer:
                 series_episode_summary = (
