@@ -1758,11 +1758,15 @@ async def generate_project_episode_scripts_from_global_framework(
         if call_is_trailer:
             user_prompt += (
                 "现在写这条预告。这不是生成单集。执笔用剧本生成的同一套技能。"
-                "上面的【全部分集大纲】是最后完整的全部分集，从第一集到最后一集。不要再向用户索取。\n"
+                "上面的【全部分集大纲】是最后完整的全部分集，从第一集到最后一集。不要再向用户索取。"
+                "没有写成时全文只返回一行：[SCRIPT_NOT_DONE]原因=没写成的原因。\n"
             )
             sys_prompt_episode = prepare_trailer_writer_skill(sys_prompt)
         else:
-            user_prompt += "Write the episode script draft now."
+            user_prompt += (
+                "上面已经注入全局故事大纲、分集规划和本集集号。不要再向用户索取。"
+                "直接写这一集。没有写成时全文只返回一行：[SCRIPT_NOT_DONE]原因=没写成的原因。\n"
+            )
             try:
                 sys_prompt_episode = sys_prompt.format(episode_number=idx, episode_title=ep_title)
             except Exception:
@@ -1821,6 +1825,11 @@ async def generate_project_episode_scripts_from_global_framework(
             content = str((generated_payload or {}).get("content") or "").strip()
             if not content:
                 raise RuntimeError("LLM returned empty content")
+            from app.services.episode_script_output import script_not_done_message  # noqa: E402
+
+            not_done = script_not_done_message(content)
+            if not_done:
+                raise RuntimeError(not_done)
             series_episode_summary = ""
             if series_ip_mode and not call_is_trailer:
                 series_episode_summary = (

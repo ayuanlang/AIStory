@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.services.episode_script_output import (
     extract_official_episode_script,
     is_acceptable_episode_script_markdown,
+    script_not_done_message,
 )
 from app.services.episode_script_reference_service import (
     extract_story_dna_output_for_validation,
@@ -311,6 +312,10 @@ async def generate_markdown_with_retry(
             f"[generate_markdown_with_retry] tag={tag} raw_len={len(raw)} clean_len={len(cleaned)} "
             f"finish_reason={finish_reason or '-'} usage={usage} is_error_like={_looks_like_error_text(cleaned)}"
         )
+        not_done = script_not_done_message(cleaned) or script_not_done_message(raw)
+        if not_done:
+            logger.error("[generate_markdown_with_retry] tag=%s script not written: %s", tag, not_done)
+            raise RuntimeError(not_done)
         return raw, cleaned, {
             "tag": tag,
             "finish_reason": finish_reason,
@@ -520,7 +525,10 @@ async def generate_markdown_with_retry(
     final_retry_user_prompt = (
         f"{user_prompt}\n\n"
         "[FINAL STRICT RETRY]\n"
-        "Return only the fully valid final markdown now. If you cannot satisfy the required structure, do not emit a partial draft."
+        "Return only the fully valid final markdown now. "
+        "The outline, episode plan, and target episode are already in this prompt. "
+        "Do not ask for them again. "
+        "If you still do not write the episode, return only one line: [SCRIPT_NOT_DONE]原因=没写成的原因."
     )
     raw_3, content_3, meta_3 = await _call_once("final_strict_retry", final_retry_user_prompt, final_retry_sys_prompt)
     if _is_prohibited_marker(raw_3) or _is_prohibited_marker(content_3):

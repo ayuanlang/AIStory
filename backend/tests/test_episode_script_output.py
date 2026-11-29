@@ -2,6 +2,7 @@
 from app.services.episode_script_output import (
     extract_official_episode_script,
     is_acceptable_episode_script_markdown,
+    script_not_done_message,
 )
 from app.services.markdown_generation import _parse_episode_heading_from_markdown
 
@@ -278,3 +279,21 @@ def test_heading_parse_reads_inside_output_markers():
     parsed = _parse_episode_heading_from_markdown(full)
     assert parsed.get("episode_number") == 2
     assert parsed.get("episode_title") == "夜审"
+
+
+def test_refusal_to_write_becomes_a_detectable_marker():
+    refusal = (
+        "看起来你只粘贴了分集执笔的规范说明，还没有附上全局故事大纲、分集规划以及要写的目标集号。\n"
+        "请把你的大纲、分集规划和要执笔的集数发给我，我核对完后再开始写这一集。"
+    )
+    assert script_not_done_message(refusal) == (
+        "[SCRIPT_NOT_DONE]原因=已注入大纲、分集规划和集号，模型仍要求再提供"
+    )
+    marked = "[SCRIPT_NOT_DONE]原因=上下集对不上"
+    assert script_not_done_message(marked) == "[SCRIPT_NOT_DONE]原因=上下集对不上"
+    wrapped = (
+        "[EPISODE_SCRIPT_OUTPUT_START]\n"
+        + OFFICIAL_BODY
+        + "\n[EPISODE_SCRIPT_OUTPUT_END]"
+    )
+    assert script_not_done_message(wrapped) is None

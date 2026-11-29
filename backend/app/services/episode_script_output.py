@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 EPISODE_SCRIPT_THINKING_START = "[EPISODE_SCRIPT_THINKING_START]"
 EPISODE_SCRIPT_THINKING_END = "[EPISODE_SCRIPT_THINKING_END]"
@@ -369,6 +369,49 @@ def extract_official_episode_script(text: str) -> str:
     cleaned = inject_entity_position_ledger(cleaned, source)
     cleaned = dedupe_entity_position_ledger(cleaned)
     return cleaned.strip() or dedupe_entity_position_ledger(source).strip()
+
+
+_SCRIPT_NOT_DONE_RE = re.compile(
+    r"\[\s*SCRIPT_NOT_DONE\s*\]\s*(?:原因\s*[=:：]\s*([^\n]*))?",
+    re.IGNORECASE,
+)
+_SCRIPT_REFUSAL_HINTS = (
+    "还没有附上",
+    "请把你的大纲",
+    "只粘贴了分集执笔",
+    "尚未提供",
+)
+
+
+def extract_script_not_done(text: str) -> Optional[str]:
+    """Return the reason when the model marks that it did not write the episode."""
+    match = _SCRIPT_NOT_DONE_RE.search(str(text or ""))
+    if not match:
+        return None
+    reason = str(match.group(1) or "").strip()
+    if not reason:
+        tail = str(text or "")[match.end() :].lstrip()
+        tail = re.sub(r"^原因\s*[=:：]\s*", "", tail, count=1)
+        reason = tail.splitlines()[0].strip() if tail else ""
+    return reason.strip() or "没有写出这一集"
+
+
+def script_not_done_message(text: str) -> Optional[str]:
+    """Standard detectable error when the reply is not an episode script.
+
+    A finished script that happens to mention the marker is left alone.
+    A request for materials that were already injected becomes the same line.
+    """
+    source = str(text or "")
+    if not source.strip() or is_acceptable_episode_script_markdown(source):
+        return None
+    reason = extract_script_not_done(source)
+    if reason is None and any(hint in source for hint in _SCRIPT_REFUSAL_HINTS):
+        reason = "已注入大纲、分集规划和集号，模型仍要求再提供"
+    if reason is None:
+        return None
+    reason = re.sub(r"\s+", " ", reason).strip()
+    return f"[SCRIPT_NOT_DONE]原因={reason}"
 
 
 def is_acceptable_episode_script_markdown(text: str) -> bool:
