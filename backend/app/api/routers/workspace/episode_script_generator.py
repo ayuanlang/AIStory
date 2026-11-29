@@ -1761,7 +1761,7 @@ async def generate_project_episode_scripts_from_global_framework(
             episode_llm_config = llm_config
         if call_is_trailer:
             user_prompt += (
-                "现在写这条预告。这不是生成单集。执笔用剧本生成的同一套技能。"
+                "现在写这条预告。这不是生成单集。执笔用系统提示里的剧本生成技能。"
                 "本条开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是已注入的大纲。"
                 "不要再向用户索取。不要返回停笔行，不要写成未提供。\n"
             )
@@ -1769,21 +1769,17 @@ async def generate_project_episode_scripts_from_global_framework(
         else:
             user_prompt += (
                 "本条开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是这一集的大纲和集号。"
-                "直接写这一集。不要再向用户索取。不要返回停笔行，不要写成未提供。\n"
+                "按系统提示里的剧本生成技能写这一集。不要再向用户索取。不要返回停笔行，不要写成未提供。\n"
             )
             try:
                 writer_rules = sys_prompt.format(episode_number=idx, episode_title=ep_title)
             except Exception:
                 writer_rules = sys_prompt
-        user_prompt += (
-            "\n【执笔规则】故事和集号已经在本条开头。按这些规则写剧本，不要停下来索取输入。\n\n"
-            + writer_rules
-        )
         sys_prompt_episode = (
-            "你正在写这一集的分集剧本。\n"
+            "你正在按剧本生成执笔技能写这一集。下面整份技能必须执行，不能跳过，不能改成场次梗概。\n"
             "用户消息开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是大纲和集号。\n"
-            "直接写剧本。禁止回复未提供。禁止返回停笔行。\n"
-            "正式剧本放进 [EPISODE_SCRIPT_OUTPUT_START] 与 [EPISODE_SCRIPT_OUTPUT_END]。\n"
+            "直接按技能写剧本。禁止回复未提供。禁止返回停笔行。\n\n"
+            + writer_rules
         )
 
         if billing_service.is_token_pricing(db, "llm_chat", provider, model):
