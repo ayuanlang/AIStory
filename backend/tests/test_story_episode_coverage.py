@@ -199,6 +199,36 @@ Planned:3
     assert usage == {}
 
 
+def test_repeated_returns_collapse_to_episode_order():
+    first = """[STORY_DNA_OUTPUT_START]
+## 9) 分集规划
+[EPISODE_BLOCK_START:EP01]
+- EP01 第一次
+[EPISODE_BLOCK_END:EP01]
+[EPISODE_BLOCK_START:EP03]
+- EP03 第一次
+[EPISODE_BLOCK_END:EP03]
+[STORY_DNA_OUTPUT_END]
+"""
+    second = """
+[EPISODE_BLOCK_START:EP02]
+- EP02 第二次
+[EPISODE_BLOCK_END:EP02]
+[EPISODE_BLOCK_START:EP01]
+- EP01 第二次
+[EPISODE_BLOCK_END:EP01]
+[EPISODE_BLOCK_START:EP03]
+- EP03 第二次
+[EPISODE_BLOCK_END:EP03]
+"""
+    merged = splice_episode_blocks(first, second)
+    assert merged.index("EP01 第一次") < merged.index("EP02 第二次") < merged.index("EP03 第一次")
+    assert "EP01 第二次" not in merged
+    assert "EP03 第二次" not in merged
+    assert merged.index("[EPISODE_BLOCK_END:EP03]") < merged.index("[STORY_DNA_OUTPUT_END]")
+    assert not episode_blocks_need_sort(merged)
+
+
 def test_missing_ignores_summary_without_block_markers():
     text = """
 [EPISODE_BLOCK_START:EP01]

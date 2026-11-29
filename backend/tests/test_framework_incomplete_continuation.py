@@ -23,6 +23,20 @@ def test_merge_joins_unrelated_continuation_once():
     assert merged == "上半\n下半"
 
 
+def test_merge_reorders_episode_blocks_from_later_returns():
+    first = (
+        "[EPISODE_BLOCK_START:EP01]\n- EP01 第一次\n[EPISODE_BLOCK_END:EP01]\n"
+        "[EPISODE_BLOCK_START:EP03]\n- EP03 第一次\n[EPISODE_BLOCK_END:EP03]"
+    )
+    second = (
+        "[EPISODE_BLOCK_START:EP02]\n- EP02 补上\n[EPISODE_BLOCK_END:EP02]\n"
+        "[EPISODE_BLOCK_START:EP01]\n- EP01 重写\n[EPISODE_BLOCK_END:EP01]"
+    )
+    merged = merge_framework_continuation(first, second)
+    assert merged.index("EP01 第一次") < merged.index("EP02 补上") < merged.index("EP03 第一次")
+    assert "EP01 重写" not in merged
+
+
 def test_continuation_prompt_keeps_original_request_and_existing_draft():
     prompt = build_framework_continuation_user_prompt("Mode: global\nEpisodes Count: 8", "§0 已经写完")
     assert prompt.startswith("Mode: global\nEpisodes Count: 8")

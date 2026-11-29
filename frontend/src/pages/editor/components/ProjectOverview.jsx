@@ -5,6 +5,8 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router-dom';
 import { useLog } from '../../../context/LogContext';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
 import { useStore } from '../../../lib/store';
 import LogPanel from '../../../components/LogPanel';
 import ProjectStatusBar from '../../../components/ProjectStatusBar';
@@ -187,6 +189,44 @@ import { confirmUiMessage, promptUiMessage } from '../../../lib/uiMessage';
 // Character Canon (Authoritative) generator (shared)
 
 import { CANON_TAG_STORAGE_KEY, CANON_IDENTITY_STORAGE_KEY, PROJECT_SCENE_ANALYSIS_OVERVIEW_FIELDS, DEFAULT_CANON_TAG_CATEGORIES, DEFAULT_CANON_IDENTITY_CATEGORIES, canonOptionValue, normalizeCanonTagCategories, normalizeUserListValues, formatUserListForTextarea, formatManagedUserHint, resolveProjectVideoSoundEnabled, DEFAULT_MAX_SHOT_SECONDS, resolveMaxShotSeconds, sanitizeMaxShotSecondsDraft } from '../editorConstants';
+
+const outlineMarkdownComponents = {
+    h1: ({ children }) => <h1 className="text-lg font-bold text-white mt-4 mb-2 first:mt-0">{children}</h1>,
+    h2: ({ children }) => <h2 className="text-base font-bold text-white mt-3 mb-2 first:mt-0">{children}</h2>,
+    h3: ({ children }) => <h3 className="text-sm font-bold text-white mt-3 mb-1 first:mt-0">{children}</h3>,
+    p: ({ children }) => <p className="my-1.5 leading-relaxed text-white/85">{children}</p>,
+    ul: ({ children }) => <ul className="my-1.5 list-disc pl-5 space-y-1 text-white/85">{children}</ul>,
+    ol: ({ children }) => <ol className="my-1.5 list-decimal pl-5 space-y-1 text-white/85">{children}</ol>,
+    li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+    strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
+    em: ({ children }) => <em className="italic text-white/90">{children}</em>,
+    a: ({ href, children }) => <a href={href || ''} className="text-sky-300 underline break-all" target="_blank" rel="noreferrer">{children}</a>,
+    blockquote: ({ children }) => <blockquote className="my-2 border-l-2 border-white/20 pl-3 text-white/70">{children}</blockquote>,
+    hr: () => <hr className="my-3 border-white/10" />,
+    pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded-md border border-white/10 bg-black/40 p-3 text-xs text-amber-100/90 whitespace-pre-wrap">{children}</pre>,
+    code: ({ className, children }) => (
+        className
+            ? <code className="font-mono text-xs text-amber-100/90">{children}</code>
+            : <code className="font-mono text-xs text-amber-200">{children}</code>
+    ),
+    table: ({ children }) => <div className="my-2 overflow-x-auto"><table className="w-full border-collapse text-sm">{children}</table></div>,
+    th: ({ children }) => <th className="border border-white/15 bg-white/5 px-2 py-1 text-left font-semibold text-white">{children}</th>,
+    td: ({ children }) => <td className="border border-white/10 px-2 py-1 align-top text-white/85">{children}</td>,
+};
+
+function prepareOutlineMarkdown(raw) {
+    let text = String(raw || '').replace(/\r\n/g, '\n').trim();
+    const fenced = text.match(/^```(?:markdown|md)?[^\n]*\n([\s\S]*?)\n```$/i);
+    if (fenced) text = fenced[1].trim();
+    const lines = text.split('\n');
+    const indents = lines.filter((line) => line.trim()).map((line) => (line.match(/^ */)?.[0].length || 0));
+    const minIndent = indents.length ? Math.min(...indents) : 0;
+    if (minIndent >= 4) {
+        const pad = ' '.repeat(minIndent);
+        text = lines.map((line) => (line.startsWith(pad) ? line.slice(minIndent) : line)).join('\n');
+    }
+    return text;
+}
 
 /** Collapse buggy stacked production motifs: 天逆·实拍（真人剧·实拍（真人剧… → 天逆 */
 const stripStackedProductionScriptTitleSuffixes = (title) => {
@@ -4645,9 +4685,13 @@ export const ProjectOverview = ({ id, project: initialProject = null, onProjectU
                                         : t('（生成后，分集大纲会显示在这里。你可以编辑后保存修改。缺的集可以用「分集检查」。）', '(After generation, the episode outlines will appear here. You can edit them and Save Changes. Use Check Episodes for the missing ones.)')}
                                 />
                             ) : (
-                                <div className="bg-black/30 border border-white/10 rounded-md px-3 py-3 min-h-[12rem] overflow-y-auto custom-scrollbar prose prose-invert max-w-none prose-p:my-1 prose-headings:my-2 prose-ul:my-1 prose-ol:my-1">
+                                <div className="bg-black/30 border border-white/10 rounded-md px-3 py-3 min-h-[12rem] overflow-y-auto custom-scrollbar text-sm">
                                     {(info.story_dna_global_md || '').trim()
-                                        ? <ReactMarkdown>{info.story_dna_global_md}</ReactMarkdown>
+                                        ? (
+                                            <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={outlineMarkdownComponents}>
+                                                {prepareOutlineMarkdown(info.story_dna_global_md)}
+                                            </ReactMarkdown>
+                                        )
                                         : <div className="text-sm text-muted-foreground">{seriesIpMode ? t('（生成后，全剧信息会显示在这里。）', '(After generation, the series bible will appear here.)') : t('（生成后，分集大纲会显示在这里。）', '(After generation, the episode outlines will appear here.)')}</div>
                                     }
                                 </div>

@@ -60,8 +60,43 @@ def closed_episode_numbers_in_order(text: str) -> List[int]:
 
 
 def episode_blocks_need_sort(text: str) -> bool:
+    """True when closed blocks repeat or are not in episode order."""
     numbers = closed_episode_numbers_in_order(text)
-    return numbers != sorted(numbers)
+    seen = set()
+    unique: List[int] = []
+    for number in numbers:
+        if number in seen:
+            return True
+        seen.add(number)
+        unique.append(number)
+    return unique != sorted(unique)
+
+
+def _closed_spans(source: str) -> List[Tuple[int, int, int]]:
+    spans: List[Tuple[int, int, int]] = []
+    for match in _START_RE.finditer(source):
+        number = int(match.group(1))
+        end = _end_re(number).search(source, match.end())
+        if not end:
+            continue
+        spans.append((match.start(), end.end(), number))
+    return spans
+
+
+def _strip_closed_spans(source: str, spans: List[Tuple[int, int, int]]) -> str:
+    """Drop every closed episode span, including a later repeat of the same episode."""
+    if not spans:
+        return source
+    intervals: List[Tuple[int, int]] = []
+    for start, end, _number in sorted(spans, key=lambda item: item[0]):
+        if intervals and start < intervals[-1][1]:
+            intervals[-1] = (intervals[-1][0], max(intervals[-1][1], end))
+        else:
+            intervals.append((start, end))
+    stripped = source
+    for start, end in reversed(intervals):
+        stripped = stripped[:start] + stripped[end:]
+    return stripped
 
 
 def missing_episode_numbers(text: str, planned: int) -> List[int]:
@@ -94,16 +129,19 @@ def drop_incomplete_episode_tail(text: str) -> str:
 
 
 def splice_episode_blocks(base: str, addition: str) -> str:
-    """Insert closed blocks from addition into base, in episode order, without duplicating."""
+    """Insert closed blocks from addition into base, in episode order, without duplicating.
+
+    A later return that repeats an episode does not replace the first closed copy.
+    Every closed copy is lifted out, then the kept blocks are written back from EP01 upward.
+    """
     cleaned = drop_incomplete_episode_tail(base)
+    spans = _closed_spans(cleaned)
     merged = complete_episode_blocks(cleaned)
     for number, block in complete_episode_blocks(addition).items():
         merged.setdefault(number, block)
     if not merged:
         return cleaned
-    stripped = cleaned
-    for block in complete_episode_blocks(cleaned).values():
-        stripped = stripped.replace(block, "", 1)
+    stripped = _strip_closed_spans(cleaned, spans)
     chunk = "\n\n".join(merged[number] for number in sorted(merged))
     audit = _AUDIT_RE.search(stripped)
     if audit:

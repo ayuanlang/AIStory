@@ -94,14 +94,19 @@ def merge_framework_continuation(existing: str, incoming: str) -> str:
     prior_core = prior.rstrip()
     extra_core = extra.lstrip()
     if extra_core.startswith(prior_core):
-        return extra_core
-    overlap = _prefix_suffix_overlap(prior_core, extra_core)
-    rest = extra_core[overlap:]
-    if not rest:
-        return prior_core
-    if overlap:
-        return prior_core + rest
-    return prior_core + "\n" + rest
+        joined = extra_core
+    else:
+        overlap = _prefix_suffix_overlap(prior_core, extra_core)
+        rest = extra_core[overlap:]
+        if not rest:
+            joined = prior_core
+        elif overlap:
+            joined = prior_core + rest
+        else:
+            joined = prior_core + "\n" + rest
+    from app.services.story_episode_coverage import order_episode_blocks
+
+    return order_episode_blocks(joined)
 
 
 def _merge_generation_usage(base: Optional[Dict[str, Any]], extra: Optional[Dict[str, Any]]) -> Dict[str, Any]:
