@@ -1689,7 +1689,14 @@ async def generate_project_episode_scripts_from_global_framework(
             if call_is_trailer
             else ""
         )
+        injected_head = (
+            "【已注入，直接写】\n"
+            f"本集集号={'预告片' if call_is_trailer else idx}\n"
+            "下面同一条消息里的【剧本框架】和 Global Story DNA 就是全局故事大纲和分集规划。\n"
+            "不要判断材料是否到齐。不要写工作流、准备清单或工具状态。不要请用户再贴。直接写剧本。\n\n"
+        )
         user_prompt = (
+            f"{injected_head}"
             f"{series_ip_block}"
             f"{trailer_block}"
             f"{episode_generation_guidance_block}"

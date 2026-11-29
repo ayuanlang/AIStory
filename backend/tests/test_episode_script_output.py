@@ -290,6 +290,13 @@ def test_refusal_to_write_becomes_a_detectable_marker():
         "[SCRIPT_NOT_DONE]原因=已注入大纲、分集规划和集号，模型仍要求再提供"
     )
     marked = "[SCRIPT_NOT_DONE]原因=上下集对不上"
+    essay = (
+        "目前无法直接为你生成具体的分集剧本正稿，因为本轮提示词中尚未提供全局故事大纲"
+        "与分集规划。下一步需要你提供什么：请把全局故事大纲贴在下一条消息中。"
+    )
+    assert script_not_done_message(essay) == (
+        "[SCRIPT_NOT_DONE]原因=已注入大纲、分集规划和集号，模型仍要求再提供"
+    )
     assert script_not_done_message(marked) == "[SCRIPT_NOT_DONE]原因=上下集对不上"
     wrapped = (
         "[EPISODE_SCRIPT_OUTPUT_START]\n"
