@@ -337,7 +337,7 @@ async def ensure_story_episode_blocks(
     episodes_count: int,
     llm_config: Optional[Dict[str, Any]],
     user_id: Optional[int] = None,
-    batch_size: int = 4,
+    batch_size: Optional[int] = None,
     fill_system: Optional[str] = None,
     registry_block: str = "",
     reference_block: str = "",
@@ -368,7 +368,10 @@ async def ensure_story_episode_blocks(
 
     while missing:
         abort_if_current_task_canceled()
-        batch = missing[: max(1, int(batch_size))]
+        if batch_size is None:
+            batch = list(missing)
+        else:
+            batch = missing[: max(1, int(batch_size))]
         original_prompt = str(source_user_prompt or "").strip()
         if original_prompt:
             user_message = build_gap_fill_user_prompt(original_prompt, current, batch, planned)

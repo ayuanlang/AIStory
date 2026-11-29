@@ -7,17 +7,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-echo "[boot] backend pre-start migrations begin"
-python migrate_system_api_settings_drop_wide_columns.py || echo "[WARN] migrate_system_api_settings_drop_wide_columns.py failed, continuing"
-python migrate_api_settings_missing_columns.py || echo "[WARN] migrate_api_settings_missing_columns.py failed, continuing"
-python migrate_api_settings_user_category_binding.py || echo "[WARN] migrate_api_settings_user_category_binding.py failed, continuing"
-python migrate_hailuo_billing_rules_x3.py || echo "[WARN] migrate_hailuo_billing_rules_x3.py failed, continuing"
-python add_users_credits_column.py || echo "[WARN] add_users_credits_column.py failed, continuing"
-python add_scene_ai_shots_result_column.py || echo "[WARN] add_scene_ai_shots_result_column.py failed, continuing"
-python add_users_email_verification_columns.py || echo "[WARN] add_users_email_verification_columns.py failed, continuing"
-python ensure_assets_meta_info_column.py || echo "[WARN] ensure_assets_meta_info_column.py failed, continuing"
-python backfill_user_verification_for_active.py || echo "[WARN] backfill_user_verification_for_active.py failed, continuing"
-python add_llm_call_logs_columns.py || echo "[WARN] add_llm_call_logs_columns.py failed, continuing"
+echo "[boot] schema migrations skipped; deployed schema already matches development"
 python cleanup_llm_call_logs.py || echo "[WARN] cleanup_llm_call_logs.py failed, continuing"
 echo "[boot] KIE data import is disabled during deploy"
 export RUN_DB_BOOTSTRAP_ON_START="${RUN_DB_BOOTSTRAP_ON_START:-1}"

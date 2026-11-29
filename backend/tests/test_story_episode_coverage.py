@@ -151,9 +151,10 @@ def test_fill_continues_until_every_episode_is_closed(monkeypatch):
         return await ensure_story_episode_blocks("", episodes_count=33, llm_config={})
 
     merged, usage = asyncio.run(_run())
-    assert len(calls) == 9
+    assert len(calls) == 1
+    assert "EP01" in calls[0] and "EP33" in calls[0]
     assert missing_episode_numbers(merged, 33) == []
-    assert usage["total_tokens"] == 18
+    assert usage["total_tokens"] == 2
 
 
 def test_story_generator_payload_drops_outline_check_fields():
