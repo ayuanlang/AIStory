@@ -9,9 +9,13 @@ from app.services.script_analysis_flow.environment_consistency import (
     audit_piece_count_reconciliation,
     audit_street_end_phrases,
     audit_wall_corner_span,
+    append_consistency_note,
+    blank_image_match_retry_note,
     build_consistency_messages,
     classify_checked_prompt,
+    image_match_lacks_evidence,
     parse_consistency_payload,
+    reject_unevidenced_image_match,
     plan_consistency_writes,
     remote_vision_image_link,
     consistency_white_model_owner,
@@ -1013,6 +1017,9 @@ def test_white_model_is_a_facing_reference_for_the_quad():
     assert user[1]["image_url"]["url"] == "https://cdn.example/grid.png"
     assert user[2]["image_url"]["url"] == "https://cdn.example/clay.png"
     assert "第二张图是白模" in user[0]["text"]
+    assert "已生成图是这次的主核对对象" in system
+    assert "均与开篇及白模完全符合" in system
+    assert system.index("另附白模图") < system.index("已生成图是这次的主核对对象")
     same = resolve_consistency_white_model(
         entity,
         entity,
@@ -1020,6 +1027,72 @@ def test_white_model_is_a_facing_reference_for_the_quad():
         checked_image_url="https://cdn.example/clay.png",
     )
     assert same["url"] == ""
+
+
+def test_blank_picture_match_is_not_evidence():
+    blank = {
+        "status": "完全匹配",
+        "consistent": True,
+        "summary": "四向正文与开篇物理世界一致，图片中各宫格的主体个数、朝向、位置、光源及光线均与开篇及白模完全符合。",
+        "revised_prompt": None,
+        "revised_main_prompt": None,
+        "image_edit_instruction": None,
+    }
+    assert image_match_lacks_evidence(blank) is True
+    stopped = reject_unevidenced_image_match(blank)
+    assert stopped["status"] == "无法核对"
+    assert stopped["consistent"] is False
+    seen = dict(blank)
+    seen["summary"] = "左上靠近镜头的是宽的一面。右上靠近镜头的是窄的一面。和开篇、白模同一格都对上。"
+    assert image_match_lacks_evidence(seen) is False
+    unread = {
+        "status": "完全匹配",
+        "consistent": True,
+        "summary": "两张参考图均未能正常打开。开篇和这一格正文对上了，这次只核对了文字。",
+    }
+    assert image_match_lacks_evidence(unread) is False
+    messages = [
+        {"role": "system", "content": "只返回 JSON"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "开篇在这里。"},
+                {"type": "image_url", "image_url": {"url": "https://cdn.example/grid.png"}},
+                {"type": "image_url", "image_url": {"url": "https://cdn.example/clay.png"}},
+            ],
+        },
+    ]
+    retried = append_consistency_note(messages, blank_image_match_retry_note())
+    assert "不许再这么写" in retried[1]["content"][0]["text"]
+    assert retried[1]["content"][1]["image_url"]["url"].endswith("grid.png")
+    assert retried[1]["content"][2]["image_url"]["url"].endswith("clay.png")
+    assert messages[1]["content"][0]["text"] == "开篇在这里。"
+
+
+def test_white_model_check_puts_the_facing_lock_in_the_user_message():
+    script = """
+mass("南墙墙皮", "wall", east=0, north=-3.6, along_east=6.5, along_north=0.2, height=2.9, bottom=0)
+mass("办公沙发", "furniture", east=0, north=0, along_east=1.8, along_north=0.8, height=0.75, bottom=0, face="上")
+"""
+    entity = Dummy(
+        id=7,
+        prompt=MAIN_PROMPT,
+        attrs={"layout_image_url": "https://cdn.example/clay.png", "layout_script": script},
+    )
+    messages = build_consistency_messages(
+        image_url="https://cdn.example/grid.png",
+        entity=entity,
+        main_entity=entity,
+        checked_prompt=MAIN_PROMPT,
+        kind="main",
+        white_model_url="https://cdn.example/clay.png",
+        white_model_scope="quad",
+    )
+    user = messages[1]["content"][0]["text"]
+    assert "【朝向锁】" in user
+    assert "[@办公沙发]" in user
+    assert "左上与左下用宽的一面" in user
+    assert "对不上不得写完全匹配" in user
 
 
 def test_white_model_for_a_cell_names_that_quadrant():

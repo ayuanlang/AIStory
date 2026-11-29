@@ -26,7 +26,7 @@ from app.services.script_analysis_flow.derived_env_ingest import (
     quad_cells_prompt_ready,
     strip_main_environment_draft_wrapper,
 )
-from app.services.script_analysis_flow.environment_quad_facing import facing_how
+from app.services.script_analysis_flow.environment_quad_facing import facing_how, quad_facing_lock
 from app.services.soft_delete import _active_entity_clause
 
 LAST_SUBMITTED_PROMPT_ATTR = "last_submitted_image_prompt"
@@ -351,6 +351,37 @@ _CHECK_STATUS_RULE = (
     "正文和参考图都对上时，status=完全匹配。\n"
     "要改正文或要改图时，status=需要修改，并在对应字段写明改什么。\n"
 )
+_IMAGE_VERDICT_RULE = (
+    "已生成图是这次的主核对对象。第一张是已生成图。有第二张时，第二张是白模。开篇是文字权威。\n"
+    "先看已生成图的每一格，再对开篇里这一格该看见的主体个数、朝向、位置、光源、光线。"
+    "有白模或朝向锁时，再对白模同一格的长短边、宽面窄面、门的正对或只见厚、开闭。\n"
+    "不许先写正文一致，再写图片完全符合。\n"
+    "已生成图和开篇对不上，或和白模同一格、朝向锁对不上，就是不一致。"
+    "status=需要修改，consistent=false。"
+    "image_edit_instruction 写清哪一格、哪一具、这一格改成什么样。"
+    "个数、位置、光源、光线改成开篇这一格该看见的。朝向改成白模这一格或朝向锁看见的。"
+    "summary 点到的每一处都要写进改图指令。\n"
+    "只有每一格都对上，才写 status=完全匹配，consistent=true，改写和改图指令都为 null。"
+    "这时 summary 必须写出已生成图里每一格中部主体靠近镜头的是宽的一面还是窄的一面。"
+    "有门再写正对还是只见向里的厚、开着还是关着。"
+    "写不出看见的那一面，就不是完全匹配。\n"
+    "禁止把「主体个数、朝向、位置、光源及光线均与开篇及白模完全符合」这类话当作结论。"
+    "这句没有写出看见的那一面。\n"
+)
+_SEEN_FACING_MARKS = (
+    "宽的一面",
+    "窄的一面",
+    "只见向里",
+    "正对",
+    "长边朝",
+    "长边从",
+    "短边朝",
+    "屏面朝",
+    "全关",
+    "全开",
+    "半开",
+    "不画这具",
+)
 _UNREADABLE_IMAGE_MARKERS = (
     "未能正常打开",
     "无法打开",
@@ -386,6 +417,71 @@ def _payload_has_change(payload: Dict[str, Any]) -> bool:
 def _summary_says_image_unreadable(summary: str) -> bool:
     text = str(summary or "")
     return any(marker in text for marker in _UNREADABLE_IMAGE_MARKERS)
+
+
+def image_match_lacks_evidence(payload: Dict[str, Any]) -> bool:
+    """A picture match that never says which face was seen in the generated image."""
+    if not payload.get("consistent") or _payload_has_change(payload):
+        return False
+    declared = str(payload.get("status") or "").strip()
+    if declared and declared not in _STATUS_MATCH:
+        return False
+    summary = str(payload.get("summary") or "")
+    if _summary_says_image_unreadable(summary):
+        return False
+    if any(mark in summary for mark in _SEEN_FACING_MARKS):
+        return False
+    claims_picture = "图片" in summary or "白模" in summary
+    blanket = "完全符合" in summary or "完全一致" in summary or "均与" in summary
+    return claims_picture and blanket
+
+
+def reject_unevidenced_image_match(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Do not keep a match that never compared the generated image cell by cell."""
+    if not image_match_lacks_evidence(payload):
+        return payload
+    return {
+        "consistent": False,
+        "status": "无法核对",
+        "summary": "已生成图没有逐格写出和开篇、白模对上的那一面，不能记成完全匹配。",
+        "revised_prompt": None,
+        "revised_main_prompt": None,
+        "revised_cell": None,
+        "image_edit_instruction": None,
+    }
+
+
+def blank_image_match_retry_note() -> str:
+    return (
+        "上一轮写成了完全匹配，summary 只写图片与开篇及白模符合，没有写出已生成图每一格实际看见的朝向。"
+        "这一轮不许再这么写。\n"
+        "先看第一张已生成图。有第二张就再看白模同一格。有朝向锁就按朝向锁核朝向。\n"
+        "已生成图某一格的主体个数、朝向、位置、光源或光线和开篇这一格对不上，"
+        "或长短边、宽面窄面、门的正对或只见厚、开闭和白模同一格或朝向锁对不上，"
+        "status=需要修改，consistent=false，image_edit_instruction 写清哪一格、哪一具、改成什么样。\n"
+        "只有每一格都对上，才写完全匹配。"
+        "这时 summary 写出每一格中部主体靠近镜头的是宽的一面还是窄的一面。"
+        "写不出看见的那一面，就不是完全匹配。"
+    )
+
+
+def append_consistency_note(messages: List[Dict[str, Any]], note: str) -> List[Dict[str, Any]]:
+    extra = str(note or "").strip()
+    copied: List[Dict[str, Any]] = []
+    for message in messages:
+        item = dict(message)
+        content = item.get("content")
+        if item.get("role") == "user" and isinstance(content, list) and extra:
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text = str(part.get("text") or "").rstrip()
+                    parts.append({**part, "text": f"{text}\n{extra}"})
+                else:
+                    parts.append(part)
+            item["content"] = parts
+        copied.append(item)
+    return copied
 
 
 def _text_only_when_image_unreadable(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -2015,6 +2111,21 @@ def resolve_consistency_white_model(
     return {"url": url, "scope": scope, "position": position if scope == "sheet" else ""}
 
 
+def consistency_facing_lock(*entities: Any) -> str:
+    """White-model facing written out, so the picture check is not only a second image."""
+    script = _layout_script(*entities)
+    if not script:
+        return ""
+    name = ""
+    for entity in entities:
+        if entity is None:
+            continue
+        name = str(getattr(entity, "name", "") or "").strip()
+        if name:
+            break
+    return quad_facing_lock(name, script)
+
+
 def _finish_consistency_messages(
     system_prompt: str,
     parts: List[str],
@@ -2023,6 +2134,7 @@ def _finish_consistency_messages(
     white_model_url: str = "",
     white_model_scope: str = "",
     white_model_position: str = "",
+    facing_lock: str = "",
 ) -> List[Dict[str, Any]]:
     checked = str(image_url or "").strip()
     white = str(white_model_url or "").strip()
@@ -2030,11 +2142,21 @@ def _finish_consistency_messages(
         white = ""
     text_parts = list(parts)
     prompt = system_prompt
+    marker = "只返回 JSON"
+    gate = _IMAGE_VERDICT_RULE
     if white:
-        clause = white_model_facing_clause(white_model_scope, white_model_position)
-        marker = "只返回 JSON"
-        prompt = prompt.replace(marker, clause + marker, 1) if marker in prompt else prompt + clause
-        text_parts.append("第二张图是白模，只用来核对主体朝向。")
+        gate = white_model_facing_clause(white_model_scope, white_model_position) + gate
+        text_parts.append(
+            "第二张图是白模。朝向含长短边按白模同一格核。"
+            "主体个数、位置、光源、光线按开篇核，不按白模的白底和黑线核。"
+        )
+    lock = str(facing_lock or "").strip()
+    if lock:
+        text_parts.append(
+            "朝向锁来自白模。已生成图每一格的朝向按这一锁核。对不上不得写完全匹配。\n"
+            + lock
+        )
+    prompt = prompt.replace(marker, gate + marker, 1) if marker in prompt else prompt + gate
     content: List[Dict[str, Any]] = [
         {"type": "text", "text": "\n".join(text_parts)},
         {"type": "image_url", "image_url": {"url": checked}},
@@ -2104,6 +2226,7 @@ def _build_derived_main_consistency_messages(
         white_model_url=white_model_url,
         white_model_scope=white_model_scope or "quad",
         white_model_position=white_model_position,
+        facing_lock=consistency_facing_lock(main_entity, entity),
     )
 
 
@@ -2213,6 +2336,7 @@ def _build_cell_consistency_messages(
         white_model_url=white_model_url,
         white_model_scope=white_model_scope or "sheet",
         white_model_position=white_model_position,
+        facing_lock=consistency_facing_lock(main_entity, depended_entity, entity),
     )
 
 
@@ -2401,5 +2525,6 @@ def build_consistency_messages(
         white_model_url=white_model_url,
         white_model_scope=white_model_scope or ("quad" if kind in {"main", "derived_main"} else "sheet"),
         white_model_position=white_model_position,
+        facing_lock=consistency_facing_lock(main_entity, depended_entity, entity),
     )
 

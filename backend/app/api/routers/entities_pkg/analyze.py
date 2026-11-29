@@ -1276,9 +1276,13 @@ async def check_environment_consistency(
     from app.services.script_analysis_flow.environment_consistency import (
         ConsistencyApplyError,
         apply_consistency_writes,
+        append_consistency_note,
+        blank_image_match_retry_note,
         build_consistency_messages,
         classify_checked_prompt,
         entity_consistency_payload,
+        image_match_lacks_evidence,
+        reject_unevidenced_image_match,
         find_depended_main_environment,
         find_owning_main_environment,
         consistency_white_model_owner,
@@ -1527,6 +1531,27 @@ async def check_environment_consistency(
                         except Exception:
                             pass
             parsed = parse_consistency_payload(str((repair or {}).get("content", "") or ""))
+        if image_match_lacks_evidence(parsed):
+            retry_response = await llm_service.chat_completion_with_fallback(
+                append_consistency_note(messages, blank_image_match_retry_note()),
+                call_config,
+            )
+            retry_content = str((retry_response or {}).get("content", "") or "")
+            retry_usage = (retry_response or {}).get("usage", {}) if isinstance(retry_response, dict) else {}
+            if isinstance(usage, dict) and isinstance(retry_usage, dict):
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"):
+                    if key in retry_usage:
+                        try:
+                            usage[key] = int(usage.get(key, 0) or 0) + int(retry_usage.get(key, 0) or 0)
+                        except Exception:
+                            pass
+            if isinstance(llm_response, dict) and isinstance(retry_response, dict):
+                llm_response = retry_response
+            try:
+                parsed = parse_consistency_payload(retry_content)
+            except ConsistencyApplyError:
+                parsed = reject_unevidenced_image_match(parsed)
+            parsed = reject_unevidenced_image_match(parsed)
 
         entity = db.query(Entity).filter(Entity.id == entity_id).first()
         if not entity:
