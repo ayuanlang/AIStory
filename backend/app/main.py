@@ -21,9 +21,9 @@ from app.core.config import settings
 import app.api.settings as settings_api
 import app.api.groups as groups_api
 import app.api.invoices as invoices_api
-from app.db.session import engine, SessionLocal, connect_raw_postgres
-from app.models.all_models import Base, User
-from sqlalchemy import inspect, text
+from app.db.session import SessionLocal
+from app.models.all_models import User
+from sqlalchemy import text
 from app.core.logging import (
     LoggingMiddleware,
     logger,
@@ -31,7 +31,7 @@ from app.core.logging import (
     flush_request_traffic_stats,
     log_request_traffic_startup,
 )
-from app.db.init_db import _ensure_missing_table_columns, create_default_superuser, init_initial_data
+from app.db.init_db import create_default_superuser, init_initial_data
 from app.api.deps import warm_user_auth_cache_from_db
 from app.services.system_api_runtime_cache import warm_system_api_cache
 from fastapi import Request
@@ -150,311 +150,20 @@ def _resolve_endpoints_router():
         f"attrs_sample={visible_attrs}"
     )
 
-# ---------------------------------------------------------------------------
-# Startup DB bootstrap — retry on transient DNS / connection failures so
-# the process doesn't crash during Render's brief internal-DNS blips.
-# ---------------------------------------------------------------------------
-_DB_BOOT_MAX_RETRIES = 5
-_DB_BOOT_RETRY_DELAY = 2  # seconds
-_DB_BOOT_LOCK_KEY = int(os.getenv("DB_BOOT_LOCK_KEY", "481516234"))
-_DB_BOOT_LOCK_WAIT_TIMEOUT = int(os.getenv("DB_BOOT_LOCK_WAIT_TIMEOUT", "240"))
-_DB_BOOT_LOCK_POLL_DELAY = max(1, int(os.getenv("DB_BOOT_LOCK_POLL_DELAY", "2")))
 _PROCESS_STARTED_UNIX_TS = time.time()
 
 
-def _ensure_provider_key_pool_columns() -> None:
-    """Add columns on an existing provider_key_pool. create_all does not alter it."""
-    try:
-        from app.models.all_models import ProviderKeyPool
-
-        is_postgres = engine.dialect.name == "postgresql"
-        _ensure_missing_table_columns("provider_key_pool", ProviderKeyPool, is_postgres=is_postgres)
-    except Exception as exc:
-        logger.warning("DB bootstrap: provider_key_pool column ensure failed: %s", exc)
-
-
-def _ensure_scene_columns() -> None:
-    """Add columns on an existing scenes table. create_all does not alter it."""
-    try:
-        from app.models.all_models import Scene
-
-        is_postgres = engine.dialect.name == "postgresql"
-        _ensure_missing_table_columns("scenes", Scene, is_postgres=is_postgres)
-    except Exception as exc:
-        logger.warning("DB bootstrap: scenes column ensure failed: %s", exc)
-
-
-def _ensure_oss_provider_pool_columns() -> None:
-    """Add columns on an existing oss_provider_pools table. create_all does not alter it."""
-    try:
-        from app.models.all_models import OSSProviderPool
-
-        is_postgres = engine.dialect.name == "postgresql"
-        _ensure_missing_table_columns("oss_provider_pools", OSSProviderPool, is_postgres=is_postgres)
-    except Exception as exc:
-        logger.warning("DB bootstrap: oss_provider_pools column ensure failed: %s", exc)
-
-
-def _run_critical_db_bootstrap_steps() -> None:
-    logger.info("DB bootstrap: create_all start")
-    Base.metadata.create_all(bind=engine)
-    _ensure_provider_key_pool_columns()
-    _ensure_scene_columns()
-    _ensure_oss_provider_pool_columns()
-    readiness_issue = _get_minimum_schema_readiness_issue()
-    if readiness_issue:
-        raise RuntimeError(f"Critical DB schema bootstrap finished but readiness probe still failed: {readiness_issue}")
-    logger.info("DB bootstrap: default superuser check start")
-    create_default_superuser()
-
-
-def _get_minimum_schema_readiness_issue() -> str | None:
-    try:
-        inspector = inspect(engine)
-        dialect_name = str(getattr(engine.dialect, "name", "") or "").lower()
-        if not inspector.has_table("users"):
-            return "users table missing"
-        user_cols = {col["name"]: col for col in inspector.get_columns("users")}
-        is_active_col = user_cols.get("is_active")
-        if not is_active_col:
-            return "users.is_active column missing"
-        is_active_type = str(is_active_col.get("type") or "").lower()
-        if "bool" in is_active_type:
-            if dialect_name == "postgresql":
-                return f"users.is_active still boolean ({is_active_type})"
-            logger.warning(
-                "DB bootstrap readiness: accepting users.is_active boolean for dialect=%s type=%s due compatible runtime coercion",
-                dialect_name or "unknown",
-                is_active_type,
-            )
-
-        if inspector.has_table("project_shares"):
-            share_cols = {col["name"] for col in inspector.get_columns("project_shares")}
-            if "role" not in share_cols or "permissions" not in share_cols:
-                return "project_shares.role or project_shares.permissions missing"
-
-        if not inspector.has_table("llm_call_logs"):
-            return "llm_call_logs table missing"
-        llm_log_cols = {col["name"] for col in inspector.get_columns("llm_call_logs")}
-        required_llm_log_cols = {
-            "user_id",
-            "user_name",
-            "project_id",
-            "action",
-            "tag",
-            "provider",
-            "model",
-            "api_url",
-            "payload_json",
-            "response_json",
-            "error_msg",
-            "latency_ms",
-            "charged_amount",
-            "request_id",
-            "timestamp",
-        }
-        missing_llm_log_cols = sorted(required_llm_log_cols - llm_log_cols)
-        if missing_llm_log_cols:
-            return f"llm_call_logs columns missing: {','.join(missing_llm_log_cols)}"
-
-        required_review_tables = (
-            "project_asset_review_threads",
-            "project_asset_review_rounds",
-            "project_asset_review_messages",
-        )
-        for table_name in required_review_tables:
-            if not inspector.has_table(table_name):
-                return f"{table_name} table missing"
-        return None
-    except Exception as exc:
-        logger.warning("DB bootstrap readiness probe failed: %s", exc)
-        return str(exc)
-
-
-def _is_minimum_schema_ready() -> bool:
-    return _get_minimum_schema_readiness_issue() is None
-
-
-def _is_postgres_disconnect_error(exc: BaseException) -> bool:
-    msg = str(exc).lower()
-    needles = (
-        "ssl syscall error",
-        "eof detected",
-        "connection already closed",
-        "server closed the connection",
-        "connection not open",
-        "broken pipe",
-        "could not receive data from server",
-        "connection reset",
-        "terminating connection",
-    )
-    return any(n in msg for n in needles)
-
-
-def _is_bootstrap_run_candidate() -> bool:
-    """Whether this process should attempt migrations (vs wait for a leader).
-
-    Gunicorn worker ids are 1-based; worker 1 is the preferred bootstrap leader.
-    Local uvicorn / generation_worker (no GUNICORN_WORKER_ID) always contend via lock.
-    """
-    role = os.getenv("DB_BOOTSTRAP_ROLE", "auto").strip().lower()
-    if role in {"leader", "run", "1", "true", "yes", "on"}:
-        return True
-    if role in {"follower", "wait", "0", "false", "no", "off"}:
-        return False
-
-    for key in ("GUNICORN_WORKER_ID", "APP_WORKER_ID", "WORKER_ID"):
-        raw = os.getenv(key, "").strip()
-        if not raw:
-            continue
-        try:
-            return int(raw) == 1
-        except ValueError:
-            return raw in {"1", "worker-1", "worker_1"}
-    return True
-
-
-def _wait_until_schema_ready(label: str = "follower") -> bool:
-    deadline = time.monotonic() + _DB_BOOT_LOCK_WAIT_TIMEOUT
-    logger.info(
-        "DB bootstrap: %s waiting up to %ss for schema readiness",
-        label,
-        _DB_BOOT_LOCK_WAIT_TIMEOUT,
-    )
-    while time.monotonic() < deadline:
-        if _is_minimum_schema_ready():
-            return True
-        time.sleep(_DB_BOOT_LOCK_POLL_DELAY)
-    return False
-
-
-def _open_postgres_bootstrap_lock_connection():
-    """Dedicated out-of-pool connection so pool invalidation cannot drop the lock."""
-    conn = connect_raw_postgres()
-    conn.autocommit = True
-    return conn
-
-
-def _wait_for_postgres_bootstrap_slot():
-    deadline = time.monotonic() + _DB_BOOT_LOCK_WAIT_TIMEOUT
-    waited = False
-
-    while time.monotonic() < deadline:
-        conn = None
-        try:
-            conn = _open_postgres_bootstrap_lock_connection()
-            with conn.cursor() as cur:
-                cur.execute("SELECT pg_try_advisory_lock(%s)", (_DB_BOOT_LOCK_KEY,))
-                row = cur.fetchone()
-                acquired = bool(row[0]) if row else False
-            if acquired:
-                if waited and _is_minimum_schema_ready():
-                    _release_postgres_bootstrap_lock(conn)
-                    logger.info("DB bootstrap: another worker completed schema bootstrap")
-                    return "ready", None
-
-                logger.info(
-                    "DB bootstrap: advisory lock acquired%s (raw connection)",
-                    " after wait" if waited else "",
-                )
-                return "run", conn
-        except Exception:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-            raise
-
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-        if not waited:
-            logger.info("DB bootstrap: another worker is running migrations; waiting for advisory lock")
-            waited = True
-        time.sleep(_DB_BOOT_LOCK_POLL_DELAY)
-
-    return "timeout", None
-
-
-def _release_postgres_bootstrap_lock(conn) -> None:
-    if conn is None:
-        return
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT pg_advisory_unlock(%s)", (_DB_BOOT_LOCK_KEY,))
-    except Exception as exc:
-        if _is_postgres_disconnect_error(exc):
-            logger.info(
-                "DB bootstrap: advisory lock connection already closed; lock released by disconnect"
-            )
-        else:
-            logger.warning("DB bootstrap: failed to release advisory lock cleanly: %s", exc)
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-
 def _bootstrap_db_schema() -> tuple[bool, bool]:
-    """Create missing tables and the default superuser before serving requests.
+    """Seed the default superuser. Deployed schema already matches development.
 
-    Historical column/data migrations are no longer run on deploy; production
-    schema is already aligned. New model tables still come from create_all.
+    Startup does not inspect tables or alter columns.
     """
-    if _is_minimum_schema_ready():
-        logger.info("DB bootstrap: minimum schema already ready; ensuring missing tables")
-        try:
-            Base.metadata.create_all(bind=engine)
-            _ensure_provider_key_pool_columns()
-            _ensure_scene_columns()
-            _ensure_oss_provider_pool_columns()
-            create_default_superuser()
-        except Exception as exc:
-            logger.warning("DB bootstrap: create_all/superuser on ready schema failed: %s", exc)
-        return True, True
-
-    is_postgres = engine.dialect.name == "postgresql"
-    if is_postgres and not _is_bootstrap_run_candidate():
-        if _wait_until_schema_ready("follower worker"):
-            logger.info("DB bootstrap: follower observed ready schema; skipping create_all")
-            return True, True
-        logger.warning(
-            "DB bootstrap: follower wait timed out; contending for advisory lock as fallback"
-        )
-
-    for _attempt in range(1, _DB_BOOT_MAX_RETRIES + 1):
-        bootstrap_lock_conn = None
-        try:
-            if is_postgres:
-                mode, bootstrap_lock_conn = _wait_for_postgres_bootstrap_slot()
-                if mode == "ready":
-                    return True, True
-                if mode == "timeout":
-                    raise TimeoutError(
-                        f"timed out waiting {_DB_BOOT_LOCK_WAIT_TIMEOUT}s for DB bootstrap advisory lock"
-                    )
-
-            _run_critical_db_bootstrap_steps()
-            return True, True
-        except Exception as exc:
-            if _attempt < _DB_BOOT_MAX_RETRIES:
-                logger.warning(
-                    "Critical DB bootstrap attempt %d/%d failed: %s — retrying in %ds",
-                    _attempt, _DB_BOOT_MAX_RETRIES, exc, _DB_BOOT_RETRY_DELAY,
-                )
-                time.sleep(_DB_BOOT_RETRY_DELAY)
-            else:
-                logger.error("Critical DB bootstrap failed after %d attempts: %s",
-                             _DB_BOOT_MAX_RETRIES, exc)
-        finally:
-            if is_postgres:
-                _release_postgres_bootstrap_lock(bootstrap_lock_conn)
-    return False, False
+    logger.info("DB bootstrap: schema check skipped; default superuser check start")
+    try:
+        create_default_superuser()
+    except Exception as exc:
+        logger.warning("DB bootstrap: default superuser check failed: %s", exc)
+    return True, True
 
 
 def _bootstrap_db_post_init() -> None:
@@ -986,14 +695,11 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Runtime diag logger disabled")
     if _RUN_DB_BOOTSTRAP_ON_START:
-        logger.info("Application startup: critical DB bootstrap enabled")
-        schema_ready, should_run_post_init = await asyncio.to_thread(_bootstrap_db_schema)
-        if not schema_ready:
-            logger.error("Critical DB schema bootstrap did not complete successfully before serving requests")
-            raise RuntimeError("Critical DB schema bootstrap failed")
+        logger.info("Application startup: DB bootstrap enabled")
+        _, should_run_post_init = await asyncio.to_thread(_bootstrap_db_schema)
         if should_run_post_init:
             asyncio.create_task(asyncio.to_thread(_bootstrap_db_post_init))
-        logger.info("Application startup: critical DB bootstrap complete")
+        logger.info("Application startup: DB bootstrap complete")
     else:
         logger.warning("RUN_DB_BOOTSTRAP_ON_START is disabled; skipping startup DB bootstrap")
     if _RUN_GENERATION_QUEUE_WORKER_ON_START:

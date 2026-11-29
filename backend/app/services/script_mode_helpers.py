@@ -375,6 +375,10 @@ def build_emotion_driven_episode_coverage_block(episodes_count: Any) -> str:
 def emotion_driven_episode_fill_system() -> str:
     return (
         "你在补全情绪驱动类全局故事框架里缺掉的集。只输出本次点名的集。\n"
+        "已闭合的集不改。点名的集要写成闭合块。入接上一集已经写下的未完。"
+        "框架里还没出现在任何已闭合摘要中的人和事，从本次第一集写起。"
+        "前面已经把最后一阶写成收完=是时，本次是加压集：但是改掉已锁事实，不把最后一阶再收一次。"
+        "没有写出本次点名的集时，全文只返回一行：[OUTLINE_NOT_DONE]原因=没写成的原因。不写请提供，不写请授权。\n"
         "骨架是埃格里《编剧的艺术》的上升冲突，不是救猫咪。\n"
         "每一集一对独占行 [EPISODE_BLOCK_START:EPxx] 与 [EPISODE_BLOCK_END:EPxx]，集号用两位。\n"
         "每集只有十二行：标题、摘要（一个因为、一个所以、一个但是）、交接（入，以及出=未完谁、未完事、未完停）、"

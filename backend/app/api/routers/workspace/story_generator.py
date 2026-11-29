@@ -351,8 +351,12 @@ async def generate_project_story_dna_global(
             )
             fill_usage = merge_usage({}, fill_usage)
     except Exception as e:
+        from app.services.story_episode_coverage import OutlineNotDone  # noqa: E402
+
         if reservation_tx:
             billing_service.cancel_reservation(db, _reservation_tx_id(reservation_tx), str(e))
+        if isinstance(e, OutlineNotDone):
+            raise HTTPException(status_code=422, detail=str(e)) from e
         raise
     from app.services.task_manager import abort_if_current_task_canceled  # noqa: E402
 

@@ -30,13 +30,11 @@ def main() -> None:
     logger.info("Generation worker version | %s", _runtime_version_info())
 
     if _RUN_DB_BOOTSTRAP_ON_START:
-        logger.info("Generation worker startup: critical DB bootstrap enabled")
-        schema_ready, should_run_post_init = _bootstrap_db_schema()
-        if not schema_ready:
-            raise RuntimeError("Critical DB schema bootstrap failed in generation worker")
+        logger.info("Generation worker startup: DB bootstrap enabled")
+        _, should_run_post_init = _bootstrap_db_schema()
         if should_run_post_init:
             _bootstrap_db_post_init()
-        logger.info("Generation worker startup: critical DB bootstrap complete")
+        logger.info("Generation worker startup: DB bootstrap complete")
     else:
         logger.warning("Generation worker startup: RUN_DB_BOOTSTRAP_ON_START disabled")
 

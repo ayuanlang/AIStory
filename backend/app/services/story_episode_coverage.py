@@ -15,9 +15,27 @@ logger = logging.getLogger("api_logger")
 _START_RE = re.compile(r"\[\s*EPISODE_BLOCK_START\s*:\s*EP(\d+)\s*\]", re.IGNORECASE)
 _AUDIT_RE = re.compile(r"(?im)^#{1,3}\s*Episode\s+Coverage\s+Audit\b")
 _OUTPUT_END_RE = re.compile(r"\[\s*STORY_DNA_OUTPUT_END\s*\]", re.IGNORECASE)
+_NOT_DONE_RE = re.compile(
+    r"\[\s*OUTLINE_NOT_DONE\s*\]\s*(?:原因\s*[=:：]\s*([^\n]*))?",
+    re.IGNORECASE,
+)
+
+_FILL_MUST_WRITE = (
+    "本次是补缺。已闭合的集不改。点名的集要写成闭合块。"
+    "入接上一集已经写下的未完。框架里还没出现在任何已闭合摘要中的人和事，从本次第一集写起。"
+    "前面已经把最后一拍写成收完=是时，本次是加压集：但是改掉已锁事实，不把最后一拍再收一次。"
+    "没有写出本次点名的集时，全文只返回一行：[OUTLINE_NOT_DONE]原因=没写成的原因。"
+    "不写请提供，不写请授权，不要求从 EP01 重新生成，不写其他说明。\n"
+)
+
+
+class OutlineNotDone(RuntimeError):
+    """The model returned the not-done marker instead of the requested episode blocks."""
 
 _FILL_SYSTEM = (
     "你在补全已经写好的分集大纲里缺掉的集。已闭合的集不要重写。只输出本次点名的集。\n"
+    + _FILL_MUST_WRITE
+    +
     "每一集一对独占行 [EPISODE_BLOCK_START:EPxx] 与 [EPISODE_BLOCK_END:EPxx]，集号用两位。\n"
     "每集只有十一行：标题、摘要（一个因为、一个所以、一个但是）、交接（入，以及出=未完谁、未完事、未完停）、观众（看因、偿=但是、再看、差=留|补|无、不知者、情绪、时限态、消耗、过期可见）、时间（绝对或相对节点的范围，含季节、昼夜、气候）、救猫咪拍（拍名、收完、但是落在）、空间（只写地方名，至少一处，可以多处）、在场名、AI（落到本集拍上的优势和回避，没有则优势=无｜回避=无）、驱动（弧光和冲突是最大项；被逼的那一下写进因为或所以；落只写落=但是）、基本点（只写一处经典、一个落点，写这句如何让本集更难收场；类=文学|影视|游戏；不写流行，不写第二处；不抄原句）。不写专业行。专业由分集执笔分析并执行。主体和是否超载只在开头【空间主体】写一次。\n"
     "看因从观影心理写。观众行只写本集需要的诉求。悬念、错位、博弈、共情、兑现、关系里，本集因为、所以、但是用到的才写，可以少项，至少一项。用不上的键不写，不补成无来凑满。只写本集这一下，能指回本集的因为、所以或但是，不写整部主旨、弧光或总目标。错位有内容时写炸弹、埋、爆：观众先看见那一件，人再走过去。爆=留时但是不让他知道。爆=本集时但是才响。没写错位就不写炸弹、埋、爆。上集留着、本集剧情仍握着的写留，内容留下，等后面的集再推。本集用不上的不写。关系没有已锁羁绊就不写；羁绊在、本集仍握着而没推，写留。写了的项里至少一项为进。下集只接上集留着并且这一集仍然需要的项，以及进过的项，留的内容相同，不把留改成无来占位。末集把这一集还写着、还留着的项收掉。全剧逐步释放、逐步推进：EP01 只放开场握得住的，其后每一集推进本集仍需要的已握住项，或新释放一项，末集收完还写着的。本集但是就是这一步。可以有几种配合。因驱动写它们怎么配合：同时再抛出、兑现后再入、结果带出。悬念、博弈、共情、兑现是常见几种，还有别的推动就写那种。每种都配上框架已锁的前提或主旨、冲突、弧光，或本集但是，由本集剧情演出来。没有上一集时，从开场里写这几种怎么一起被看见。有上一集时，接那一集的再看和再驱动，并可再配合新的推动。再看用再驱动，不把但是再写一遍，点名未完谁和未完事。给出了下一集时，再看和再驱动必须能交给那一集。末集再看=无、再驱动=无。偿只写偿=但是，不另写一句。差=留时不知者到本集结束仍不知道，情绪只许爽、喜剧、心疼、紧张。差=补时但是里让他知道。差=无时不知者=无、情绪=无。集数多出来的加压集，但是必须改掉已锁事实：谁站到哪边、东西到了谁手里、或时限更短。只把上一集再看再演一遍，不交。还在追麦格芬而消耗=无，不交。不另起一个截止。\n"
@@ -97,6 +115,20 @@ def _strip_closed_spans(source: str, spans: List[Tuple[int, int, int]]) -> str:
     for start, end in reversed(intervals):
         stripped = stripped[:start] + stripped[end:]
     return stripped
+
+
+def extract_outline_not_done(text: str) -> Optional[str]:
+    """Return the reason when the model marks that it did not write the episodes."""
+    match = _NOT_DONE_RE.search(str(text or ""))
+    if not match:
+        return None
+    reason = str(match.group(1) or "").strip()
+    if not reason:
+        tail = str(text or "")[match.end() :].lstrip()
+        tail = re.sub(r"^原因\s*[=:：]\s*", "", tail, count=1)
+        reason = tail.splitlines()[0].strip() if tail else ""
+    reason = reason.strip()
+    return reason or "没有写出点名的分集"
 
 
 def missing_episode_numbers(text: str, planned: int) -> List[int]:
@@ -259,11 +291,16 @@ def build_gap_fill_user_prompt(
         f"这次只补缺掉的集：{labels}。"
         "每一集一对独占行 [EPISODE_BLOCK_START:EPxx] 与 [EPISODE_BLOCK_END:EPxx]，集号用两位。"
         "只返回这些新块。新块会按集号插回分集序列。"
+        "前面的集和框架不一致，或已经把最后一拍写成收完=是，点名的集仍各交一块闭合正文。"
+        "入接上一集已经写下的未完。框架里还没进任何已闭合摘要的人和事，从本次第一集写起。"
+        "最后一拍已经收完时，本次是加压：但是改掉已锁事实，不把最后一拍再收一次。"
+        "没有写成这些集时，全文只返回一行：[OUTLINE_NOT_DONE]原因=没写成的原因。不写请提供，不写请授权。"
     )
     prompted = append_previous_output(original_user_prompt, existing, detail=detail)
     return (
         f"{prompted.rstrip()}\n\n"
-        f"【本次只补】计划集数 = {planned}。只输出：{labels}。已闭合的集保持原样。\n"
+        f"【本次只补】计划集数 = {planned}。只输出：{labels}。已闭合的集保持原样。"
+        "没有写成时只返回一行：[OUTLINE_NOT_DONE]原因=没写成的原因。\n"
     )
 
 
@@ -335,7 +372,7 @@ async def ensure_story_episode_blocks(
         original_prompt = str(source_user_prompt or "").strip()
         if original_prompt:
             user_message = build_gap_fill_user_prompt(original_prompt, current, batch, planned)
-            system_message = source_system or fill_system or _FILL_SYSTEM
+            system_message = (source_system or fill_system or _FILL_SYSTEM).rstrip() + "\n" + _FILL_MUST_WRITE
         else:
             labels = ", ".join(f"EP{number:02d}" for number in batch)
             injected = _fill_user_prompt(
@@ -353,9 +390,11 @@ async def ensure_story_episode_blocks(
                     f"计划集数 = {planned}。已闭合的集保持原样。"
                     f"这次只补缺掉的集：{labels}。"
                     "已生成部分是全文。"
+                    "前面的集和框架不一致，点名的集仍各交一块闭合正文。"
+                    "没有写成时全文只返回一行：[OUTLINE_NOT_DONE]原因=没写成的原因。"
                 ),
             )
-            system_message = source_system or fill_system or _FILL_SYSTEM
+            system_message = (source_system or fill_system or _FILL_SYSTEM).rstrip() + "\n" + _FILL_MUST_WRITE
         response = await llm_service.generate_content_with_fallback(
             user_message,
             system_message,
@@ -367,6 +406,10 @@ async def ensure_story_episode_blocks(
         )
         added_usage = merge_usage(added_usage, (response or {}).get("usage"))
         addition = str((response or {}).get("content") or "")
+        wrote = [number for number in batch if number in complete_episode_blocks(addition)]
+        not_done = extract_outline_not_done(addition)
+        if not_done is not None and not wrote:
+            raise OutlineNotDone(f"分集大纲未实际写出：{not_done}")
         updated = splice_episode_blocks(current, addition)
         still_missing = missing_episode_numbers(updated, planned)
         logger.info(

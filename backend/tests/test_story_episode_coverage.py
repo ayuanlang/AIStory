@@ -48,7 +48,8 @@ def test_gap_fill_prompt_keeps_original_request_and_existing_outline():
     assert "上次输出：" in prompt
     assert "EP01 已有" in prompt
     assert "只输出：EP02" in prompt
-    assert prompt.rstrip().endswith("已闭合的集保持原样。")
+    assert "已闭合的集保持原样" in prompt
+    assert "[OUTLINE_NOT_DONE]" in prompt
 
 
 def test_gap_fill_submits_original_prompt_and_inserts_in_order(monkeypatch):
@@ -82,7 +83,8 @@ def test_gap_fill_submits_original_prompt_and_inserts_in_order(monkeypatch):
 
     merged, usage = asyncio.run(_run())
     assert len(calls) == 1
-    assert calls[0]["system"] == "原系统提示"
+    assert calls[0]["system"].startswith("原系统提示")
+    assert "[OUTLINE_NOT_DONE]" in calls[0]["system"]
     assert "原提示词：按剧本框架写分集" in calls[0]["user"]
     assert "EP01 已有" in calls[0]["user"]
     assert "只输出：EP02" in calls[0]["user"]
@@ -227,6 +229,38 @@ def test_repeated_returns_collapse_to_episode_order():
     assert "EP03 第二次" not in merged
     assert merged.index("[EPISODE_BLOCK_END:EP03]") < merged.index("[STORY_DNA_OUTPUT_END]")
     assert not episode_blocks_need_sort(merged)
+
+
+def test_not_done_marker_is_extracted_and_stops_the_fill(monkeypatch):
+    from app.services.story_episode_coverage import OutlineNotDone, extract_outline_not_done
+
+    reason = "EP01–EP45 已把第15拍收完，不能只补后面的集"
+    assert extract_outline_not_done(f"[OUTLINE_NOT_DONE]原因={reason}") == reason
+
+    async def _fake(user_prompt, system_prompt, config, image_urls=None, video_urls=None, **kwargs):
+        return {
+            "content": f"无法只补。\n[OUTLINE_NOT_DONE]原因={reason}\n请授权重写。",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }
+
+    monkeypatch.setattr(
+        "app.services.story_episode_coverage.llm_service.generate_content_with_fallback",
+        _fake,
+    )
+
+    async def _run():
+        return await ensure_story_episode_blocks(
+            "[EPISODE_BLOCK_START:EP01]\n- EP01 已有\n[EPISODE_BLOCK_END:EP01]\n",
+            episodes_count=2,
+            llm_config={},
+        )
+
+    try:
+        asyncio.run(_run())
+    except OutlineNotDone as exc:
+        assert str(exc) == f"分集大纲未实际写出：{reason}"
+    else:
+        raise AssertionError("expected OutlineNotDone")
 
 
 def test_missing_ignores_summary_without_block_markers():
