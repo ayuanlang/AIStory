@@ -2,8 +2,10 @@
 from app.services.episode_script_output import (
     extract_official_episode_script,
     is_acceptable_episode_script_markdown,
+    is_false_missing_materials_claim,
     script_not_done_message,
 )
+from app.services.episode_script_prompt import build_episode_story_front
 from app.services.markdown_generation import _parse_episode_heading_from_markdown
 
 
@@ -304,3 +306,21 @@ def test_refusal_to_write_becomes_a_detectable_marker():
         + "\n[EPISODE_SCRIPT_OUTPUT_END]"
     )
     assert script_not_done_message(wrapped) is None
+
+
+def test_story_front_carries_the_headings_and_a_missing_claim_is_false():
+    front = build_episode_story_front(
+        episode_label="46",
+        episode_outline="EP46 摘要",
+        prefill_block="框架预填",
+        framework_block="Global DNA body",
+    )
+    assert front.startswith("【已注入的故事正文】")
+    assert "【本集集号】\n46" in front
+    assert "【这一集分集大纲】\nEP46 摘要" in front
+    assert "【剧本框架】\n框架预填" in front
+    assert "Global Story DNA\nGlobal DNA body" in front
+    claim = "[SCRIPT_NOT_DONE]原因=用户消息中未提供本集集号、剧本框架及分集大纲/Global Story DNA，无法撰写对应分集剧本。"
+    assert is_false_missing_materials_claim(claim, front) is True
+    assert is_false_missing_materials_claim("[SCRIPT_NOT_DONE]原因=上下集对不上", front) is False
+    assert is_false_missing_materials_claim(claim, "没有集号标题") is False

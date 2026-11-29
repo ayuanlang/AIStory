@@ -217,6 +217,29 @@ def build_framework_prompt_block(framework_md: str, source: Any, *, trailer: boo
     )
 
 
+def build_episode_story_front(
+    *,
+    episode_label: str,
+    episode_outline: str = "",
+    prefill_block: str = "",
+    framework_block: str = "",
+) -> str:
+    """Put the injected story at the start of the user message, under the headings the writer looks for."""
+    outline = str(episode_outline or "").strip() or "本集十一行在下面 Global Story DNA 的对应集里。"
+    prefill = str(prefill_block or "").strip() or "无单独预填。全局事实在下面 Global Story DNA。"
+    dna = str(framework_block or "").strip() or "无"
+    label = str(episode_label or "").strip() or "未编号"
+    return (
+        "【已注入的故事正文】\n"
+        "下面四段就是本集集号、这一集分集大纲、剧本框架和 Global Story DNA。正文已经在本条消息里。\n"
+        "不要写成未提供。不要返回停笔行。直接写这一集。\n\n"
+        f"【本集集号】\n{label}\n\n"
+        f"【这一集分集大纲】\n{outline}\n\n"
+        f"【剧本框架】\n{prefill}\n\n"
+        f"Global Story DNA\n{dna}\n\n"
+    )
+
+
 def resolve_trailer_sample_range(
     *,
     episode_from: Optional[int],

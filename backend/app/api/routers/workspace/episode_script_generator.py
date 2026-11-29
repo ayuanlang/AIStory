@@ -1684,23 +1684,25 @@ async def generate_project_episode_scripts_from_global_framework(
             gi_story_input,
             trailer=call_is_trailer,
         )
-        trailer_outline_line = (
-            "【全局故事大纲】【分集规划】以下正文就是这两份，已经提供。\n"
-            if call_is_trailer
-            else ""
+        from app.services.episode_script_prompt import build_episode_story_front  # noqa: E402
+        from app.services.episode_script_reference_service import (  # noqa: E402
+            extract_episode_block_from_global_framework,
         )
-        injected_head = (
-            "【已注入，直接写】\n"
-            f"本集集号={'预告片' if call_is_trailer else idx}\n"
-            "下面同一条消息里的【剧本框架】和 Global Story DNA 就是全局故事大纲和分集规划。\n"
-            "不要判断材料是否到齐。不要写工作流、准备清单或工具状态。不要请用户再贴。直接写剧本。\n\n"
+
+        episode_outline = ""
+        if not call_is_trailer:
+            episode_outline = extract_episode_block_from_global_framework(global_md, int(idx))
+        story_front = build_episode_story_front(
+            episode_label="预告片" if call_is_trailer else str(idx),
+            episode_outline=episode_outline,
+            prefill_block=prefill_block,
+            framework_block=framework_block,
         )
         user_prompt = (
-            f"{injected_head}"
+            f"{story_front}"
             f"{series_ip_block}"
             f"{trailer_block}"
             f"{episode_generation_guidance_block}"
-            f"{prefill_block}"
             f"Project Title: {project_title}\n"
             f"Base Positioning: {str(gi_basic_info.get('base_positioning') or project_global_info.get('base_positioning') or '').strip()}\n"
             f"{format_project_season_prompt(getattr(req, 'season_occurrence', None), gi)}\n"
@@ -1712,13 +1714,8 @@ async def generate_project_episode_scripts_from_global_framework(
             f"{generation_scope_block}"
             f"{episode_title_policy_block}"
             f"{prev_episode_block}"
-            f"{trailer_outline_line}"
-            f"Global Story DNA (Markdown):\n{framework_block}\n\n"
             f"Character Canon (Markdown):\n{character_canon_md}\n\n"
             f"{relationships_block}"
-        )
-        from app.services.episode_script_reference_service import (  # noqa: E402
-            extract_episode_block_from_global_framework,
         )
         from app.services.reference_plot_keywords import prepare_reference_plot_submission  # noqa: E402
 
@@ -1765,19 +1762,29 @@ async def generate_project_episode_scripts_from_global_framework(
         if call_is_trailer:
             user_prompt += (
                 "现在写这条预告。这不是生成单集。执笔用剧本生成的同一套技能。"
-                "上面的【全部分集大纲】是最后完整的全部分集，从第一集到最后一集。不要再向用户索取。"
-                "没有写成时全文只返回一行：[SCRIPT_NOT_DONE]原因=没写成的原因。\n"
+                "本条开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是已注入的大纲。"
+                "不要再向用户索取。不要返回停笔行，不要写成未提供。\n"
             )
-            sys_prompt_episode = prepare_trailer_writer_skill(sys_prompt)
+            writer_rules = prepare_trailer_writer_skill(sys_prompt)
         else:
             user_prompt += (
-                "上面已经注入全局故事大纲、分集规划和本集集号。不要再向用户索取。"
-                "直接写这一集。没有写成时全文只返回一行：[SCRIPT_NOT_DONE]原因=没写成的原因。\n"
+                "本条开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是这一集的大纲和集号。"
+                "直接写这一集。不要再向用户索取。不要返回停笔行，不要写成未提供。\n"
             )
             try:
-                sys_prompt_episode = sys_prompt.format(episode_number=idx, episode_title=ep_title)
+                writer_rules = sys_prompt.format(episode_number=idx, episode_title=ep_title)
             except Exception:
-                sys_prompt_episode = sys_prompt
+                writer_rules = sys_prompt
+        user_prompt += (
+            "\n【执笔规则】故事和集号已经在本条开头。按这些规则写剧本，不要停下来索取输入。\n\n"
+            + writer_rules
+        )
+        sys_prompt_episode = (
+            "你正在写这一集的分集剧本。\n"
+            "用户消息开头的【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA 就是大纲和集号。\n"
+            "直接写剧本。禁止回复未提供。禁止返回停笔行。\n"
+            "正式剧本放进 [EPISODE_SCRIPT_OUTPUT_START] 与 [EPISODE_SCRIPT_OUTPUT_END]。\n"
+        )
 
         if billing_service.is_token_pricing(db, "llm_chat", provider, model):
             est = billing_service.estimate_reserve_tokens_from_messages(

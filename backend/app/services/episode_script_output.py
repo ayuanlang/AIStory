@@ -401,6 +401,25 @@ def extract_script_not_done(text: str) -> Optional[str]:
     return reason.strip() or "没有写出这一集"
 
 
+_FALSE_MISSING_MARKERS = (
+    "未提供",
+    "没有提供",
+    "尚未提供",
+    "尚未附",
+    "无法撰写",
+    "无法直接",
+    "仍要求再提供",
+)
+
+
+def is_false_missing_materials_claim(message: str, user_prompt: str = "") -> bool:
+    """The outline is already under 【本集集号】. A 未提供 stop is not a real gap."""
+    if "【本集集号】" not in str(user_prompt or ""):
+        return False
+    text = str(message or "")
+    return any(token in text for token in _FALSE_MISSING_MARKERS)
+
+
 def script_not_done_message(text: str) -> Optional[str]:
     """Standard detectable error when the reply is not an episode script.
 

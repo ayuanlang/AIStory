@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.services.episode_script_output import (
     extract_official_episode_script,
     is_acceptable_episode_script_markdown,
+    is_false_missing_materials_claim,
     script_not_done_message,
 )
 from app.services.episode_script_reference_service import (
@@ -313,7 +314,13 @@ async def generate_markdown_with_retry(
             f"finish_reason={finish_reason or '-'} usage={usage} is_error_like={_looks_like_error_text(cleaned)}"
         )
         not_done = script_not_done_message(cleaned) or script_not_done_message(raw)
-        if not_done:
+        if not_done and is_false_missing_materials_claim(not_done, up):
+            logger.warning(
+                "[generate_markdown_with_retry] tag=%s model claimed materials were missing; retrying the write: %s",
+                tag,
+                not_done,
+            )
+        elif not_done:
             logger.error("[generate_markdown_with_retry] tag=%s script not written: %s", tag, not_done)
             raise RuntimeError(not_done)
         return raw, cleaned, {
@@ -522,14 +529,23 @@ async def generate_markdown_with_retry(
         "and include 核心重点, [SCENES_BLOCK_START], and [EMERGENCY_RECOVERY_BLOCK_START].\n"
         "Otherwise: the first non-empty line must be an H1 markdown header starting with '# '."
     )
-    final_retry_user_prompt = (
-        f"{user_prompt}\n\n"
-        "[FINAL STRICT RETRY]\n"
-        "Return only the fully valid final markdown now. "
-        "The outline, episode plan, and target episode are already in this prompt. "
-        "Do not ask for them again. "
-        "If you still do not write the episode, return only one line: [SCRIPT_NOT_DONE]原因=没写成的原因."
-    )
+    if "【本集集号】" in str(user_prompt or ""):
+        final_retry_user_prompt = (
+            f"{user_prompt}\n\n"
+            "[FINAL STRICT RETRY]\n"
+            "Return only the episode script now. "
+            "【本集集号】【这一集分集大纲】【剧本框架】Global Story DNA are the first sections of this message. "
+            "Do not say they are missing. Do not return [SCRIPT_NOT_DONE]."
+        )
+    else:
+        final_retry_user_prompt = (
+            f"{user_prompt}\n\n"
+            "[FINAL STRICT RETRY]\n"
+            "Return only the fully valid final markdown now. "
+            "The outline, episode plan, and target episode are already in this prompt. "
+            "Do not ask for them again. "
+            "If you still do not write the episode, return only one line: [SCRIPT_NOT_DONE]原因=没写成的原因."
+        )
     raw_3, content_3, meta_3 = await _call_once("final_strict_retry", final_retry_user_prompt, final_retry_sys_prompt)
     if _is_prohibited_marker(raw_3) or _is_prohibited_marker(content_3):
         logger.error("[generate_markdown_with_retry] provider returned PROHIBITED_CONTENT on final strict retry")
@@ -555,6 +571,11 @@ async def generate_markdown_with_retry(
         "final_strict_retry_raw_sample": (raw_3 or "")[:120],
     }
     logger.error(f"[generate_markdown_with_retry] exhausted retries. {json.dumps(diagnostics, ensure_ascii=False)}")
+    if any(
+        is_false_missing_materials_claim(script_not_done_message(piece) or piece or "", user_prompt)
+        for piece in (content_1, content_2, content_3)
+    ):
+        raise RuntimeError("[SCRIPT_NOT_DONE]原因=大纲和集号已在用户消息开头，模型仍写成未提供")
     if _is_truncated(meta_1) or _is_truncated(meta_2) or _is_truncated(meta_3):
         raise RuntimeError("LLM output appears truncated (finish_reason=length). Check model max_tokens/context and retry.")
     raise RuntimeError("LLM returned empty/invalid content after retries")
