@@ -15,7 +15,7 @@ import { useFunctionApis } from './useFunctionApis';
 import { confirmUiMessage } from '../lib/uiMessage';
 import { getUiLang, tUI } from '../lib/uiLang';
 import { SafeImage, getThumbUrl } from '../pages/editor/editorHelpers';
-import AssetPreviewMetaBar from './AssetPreviewMetaBar';
+import AssetPreviewMetaBar, { formatGeneratedAt } from './AssetPreviewMetaBar';
 
 // Helper to construct full URL if relative
 const getFullUrl = (url) => {
@@ -1836,8 +1836,8 @@ const AssetDetailModal = ({ asset, onClose, onUpdate }) => {
 
                     <div className="space-y-6 flex-1 overflow-y-auto">
                         <div>
-                            <label className="text-xs font-bold text-muted-foreground uppercase mb-2 block">{t('创建时间', 'Create Date')}</label>
-                            <p className="text-sm font-mono text-white/80">{new Date(displayAsset.created_at).toLocaleString()}</p>
+                            <label className="text-xs font-bold text-muted-foreground uppercase mb-2 block">{t('生成时间', 'Generated')}</label>
+                            <p className="text-sm font-mono text-white/80">{formatGeneratedAt(displayAsset.created_at) || '-'}</p>
                         </div>
                         
                         <div>

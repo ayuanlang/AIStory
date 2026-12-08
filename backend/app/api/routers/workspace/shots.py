@@ -920,6 +920,7 @@ def delete_shot(
 @router.post("/shots/{shot_id}/white-model")
 async def generate_shot_white_model_route(
     shot_id: int,
+    mode: str = Query("animation"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -930,7 +931,10 @@ async def generate_shot_white_model_route(
         lookup_persisted_scene_subskill_steps,
     )
     from app.services.script_analysis_flow.environment_layout import shot_story_prompt
-    from app.services.script_analysis_flow.environment_layout_job import generate_shot_white_model
+    from app.services.script_analysis_flow.environment_layout_job import (
+        generate_shot_white_model,
+        shot_white_model_mode,
+    )
     from app.services.shot_markdown import extract_merged_beat_ids
 
     shot = db.query(Shot).filter(Shot.id == shot_id, _active_shot_clause()).first()
@@ -962,8 +966,12 @@ async def generate_shot_white_model_route(
     if not framing:
         raise HTTPException(status_code=400, detail="这一场还没有现场编排成稿")
     beat_ids = extract_merged_beat_ids(str(shot.shot_logic_cn or ""))
+    try:
+        chosen = shot_white_model_mode(mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     prompt = shot_story_prompt(shot.technical_notes, shot.video_content, shot.shot_logic_cn)
-    if not prompt:
+    if chosen == "animation" and not prompt:
         raise HTTPException(status_code=400, detail="这一镜没有分镜提示词")
     hint = " ".join(
         str(part or "")
@@ -986,7 +994,104 @@ async def generate_shot_white_model_route(
             hint=hint,
             prompt=prompt,
             duration=duration,
+            mode=chosen,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _shot_beat_clay_context(db: Session, shot_id: int, current_user: User) -> Dict[str, Any]:
+    shot = db.query(Shot).filter(Shot.id == shot_id, _active_shot_clause()).first()
+    if not shot:
+        raise HTTPException(status_code=404, detail="Shot not found")
+    _require_project_access(db, shot.project_id, current_user)
+    scene = db.query(Scene).filter(Scene.id == shot.scene_id, _active_scene_clause()).first() if shot.scene_id else None
+    if scene is None:
+        raise HTTPException(status_code=400, detail="这一镜没有场次")
+    from app.services.script_analysis_flow import resolve_episode_scene_id_prefix
+    from app.services.script_analysis_flow.scene_clay import clay_scene_markers, load_scene_clay
+    from app.services.shot_markdown import extract_merged_beat_ids
+
+    episode_id = int(shot.episode_id or scene.episode_id or 0)
+    episode = db.query(Episode).filter(Episode.id == episode_id).first() if episode_id else None
+    prefix = resolve_episode_scene_id_prefix(episode, fallback_number=1) if episode is not None else "EP01"
+    project_id = int(shot.project_id or 0)
+    markers = clay_scene_markers(str(scene.scene_no or ""), str(shot.shot_id or ""), prefix)
+    if not markers:
+        raise HTTPException(status_code=400, detail="这一场没有场次名")
+    marker = markers[0]
+    for candidate in markers:
+        record = load_scene_clay(project_id, episode_id, candidate)
+        if isinstance(record.get("beats"), dict) and record.get("beats"):
+            marker = candidate
+            break
+    beat_ids = extract_merged_beat_ids(str(shot.shot_logic_cn or ""))
+    if not beat_ids:
+        raise HTTPException(status_code=400, detail="这一镜没有合镜节拍")
+    return {
+        "project_id": project_id,
+        "episode_id": episode_id,
+        "scene_marker": marker,
+        "beat_ids": beat_ids,
+        "user_id": int(current_user.id or 0),
+    }
+
+
+def _shot_beat_clay_payload(context: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
+    """Beat clay for this shot, plus the ids the beat generator needs."""
+    from app.services.script_analysis_flow.scene_clay import beat_clay_view
+
+    view = beat_clay_view(record, context["beat_ids"])
+    view["episode_id"] = context["episode_id"]
+    view["scene_marker"] = context["scene_marker"]
+    return view
+
+
+@router.get("/shots/{shot_id}/beat-clay")
+def read_shot_beat_clay_route(
+    shot_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.script_analysis_flow.scene_clay import load_scene_clay
+
+    context = _shot_beat_clay_context(db, shot_id, current_user)
+    record = load_scene_clay(context["project_id"], context["episode_id"], context["scene_marker"])
+    return _shot_beat_clay_payload(context, record)
+
+
+@router.post("/shots/{shot_id}/beat-clay-motion")
+async def merge_shot_beat_clay_route(
+    shot_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import asyncio
+
+    from app.services.db_session_utils import _release_db_connection
+    from app.services.edit_bay import _concat_videos
+    from app.services.script_analysis_flow.scene_clay import load_scene_clay, store_motion_merge
+
+    context = _shot_beat_clay_context(db, shot_id, current_user)
+    record = load_scene_clay(context["project_id"], context["episode_id"], context["scene_marker"])
+    view = _shot_beat_clay_payload(context, record)
+    motions = list(view.get("motions") or [])
+    if len(motions) < 1:
+        raise HTTPException(status_code=400, detail="这些拍还没有走位动画")
+    if len(motions) == 1 or str(view.get("motion_url") or "").strip():
+        return view
+    user_id = int(context["user_id"])
+    project_id = int(context["project_id"])
+    episode_id = int(context["episode_id"])
+    marker = str(context["scene_marker"])
+    _release_db_connection(db, "beat_clay_motion")
+    try:
+        merged = await asyncio.to_thread(_concat_videos, [str(item.get("url") or "") for item in motions], user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    store_motion_merge(project_id, episode_id, marker, motions, merged)
+    record = load_scene_clay(project_id, episode_id, marker)
+    return _shot_beat_clay_payload(context, record)
 

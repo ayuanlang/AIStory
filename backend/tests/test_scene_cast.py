@@ -545,3 +545,62 @@ def test_dash_rule_is_not_an_environment_nameplate():
 [ENV_BLOCK_END]
 """
     assert collect_scene_env_nameplate_names(body, "EP00_SC02", body) == ["承天总裁办"]
+
+
+def test_box_measure_uses_extract_meters_and_leaves_unknown_blank():
+    from app.services.script_analysis_flow.scene_cast import build_scene_box_measure_injection
+
+    blank = build_scene_box_measure_injection(_script(), "EP01_SC01")
+    assert "CHAR:[@沈青]｜有朝向=是｜身高=缺｜坐高=缺｜肩宽=缺｜胸厚=缺｜眼高=缺｜膝高=缺" in blank
+    assert "1.90米" not in blank
+    assert "PROP:[银打火机]｜有朝向=缺｜沿宽=缺｜沿深=缺｜高=缺" in blank
+
+    script = """[SCENES_BLOCK_START]
+[SCENE_START:EP01_SC02]
+[SCENE_CAST_START:EP01_SC02]
+【本场角色】在场=CHAR:[@陆沉]，CHAR:[@灵狐]｜待入画=无｜群演=无
+【本场道具】在场=PROP:[红酒杯]，PROP:[令牌]｜待入画=无
+[SCENE_CAST_END:EP01_SC02]
+[SCENE_END:EP01_SC02]
+[CHAR_EXTRACT_START]
+[CHAR] 名称=陆沉｜年龄档=青年｜性别=男｜适用场=EP01_SC02
+体量=身高=1.90米｜眼高=1.78米｜肩宽=0.46米｜胸厚=0.25米｜胸围=96厘米｜胸高=1.32米｜腰围=80厘米｜腰高=1.05米｜膝高=0.55米｜坐高=1.35米｜有朝向=是
+[CHAR] 名称=楚薇｜年龄档=青年｜性别=女｜适用场=EP01_SC02
+[CHAR] 名称=灵狐｜实体类=宠物｜体量=无｜有朝向=是｜适用场=EP01_SC02
+[CHAR_EXTRACT_END]
+[PROP_EXTRACT_START]
+[PROP] 名称=红酒杯｜正面=无｜盒=沿宽=0.09米｜沿深=0.09米｜高=0.21米｜有朝向=否｜适用场=EP01_SC02
+[PROP] 名称=令牌｜正面=字面｜盒=沿宽=0.06米｜沿深=0.01米｜高=0.09米｜有朝向=是｜适用场=EP01_SC02
+[PROP_EXTRACT_END]
+[SCENES_BLOCK_END]
+"""
+    block = build_scene_box_measure_injection(script, "EP01_SC02")
+    assert "【本场盒体量】" in block
+    assert "CHAR:[@陆沉]｜有朝向=是｜身高=1.90米｜坐高=1.35米｜肩宽=0.46米｜胸厚=0.25米｜眼高=1.78米｜膝高=0.55米" in block
+    assert "CHAR:[@灵狐]｜有朝向=是｜体量=无" in block
+    assert "CHAR:[@楚薇]" not in block
+    assert "PROP:[红酒杯]｜有朝向=否｜沿宽=0.09米｜沿深=0.09米｜高=0.21米" in block
+    assert "PROP:[令牌]｜有朝向=是｜沿宽=0.06米｜沿深=0.01米｜高=0.09米" in block
+
+
+def test_box_measure_fills_age_table_and_recomputes_sitting_height():
+    from app.services.script_analysis_flow.scene_cast import build_scene_box_measure_injection
+
+    script = """[SCENES_BLOCK_START]
+[SCENE_START:EP01_SC03]
+[SCENE_CAST_START:EP01_SC03]
+【本场角色】在场=CHAR:[@楚薇]，CHAR:[@老周]｜待入画=无｜群演=无
+【本场道具】在场=无｜待入画=无
+[SCENE_CAST_END:EP01_SC03]
+[SCENE_END:EP01_SC03]
+[CHAR_EXTRACT_START]
+[CHAR] 名称=楚薇｜年龄档=青年｜性别=女｜适用场=EP01_SC03
+[CHAR] 名称=老周｜年龄档=老年｜性别=男｜适用场=EP01_SC03
+体量=身高=168厘米｜膝高=0.47米
+[CHAR_EXTRACT_END]
+[SCENES_BLOCK_END]
+"""
+    block = build_scene_box_measure_injection(script, "EP01_SC03")
+    assert "CHAR:[@楚薇]｜有朝向=是｜身高=1.80米｜坐高=1.28米｜肩宽=0.38米｜胸厚=0.22米｜眼高=1.68米｜膝高=0.52米" in block
+    assert "CHAR:[@老周]｜有朝向=是｜身高=1.68米｜坐高=1.21米｜肩宽=0.42米｜胸厚=0.24米｜眼高=1.58米｜膝高=0.47米" in block
+

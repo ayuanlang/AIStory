@@ -61,6 +61,8 @@ class GenerationRequest(BaseModel):
     seed: Optional[int] = None
     cfg: Optional[float] = None
     mode: Optional[str] = None
+    camera_adjust: Optional[bool] = None
+    image_edit_only: Optional[bool] = None
 
 class VideoGenerationRequest(BaseModel):
     prompt: str

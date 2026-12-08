@@ -2001,6 +2001,20 @@ export const generateEnvironmentLayout = async (entityId, options = {}) => {
     return response.data;
 }
 
+export const ensureEnvironmentLayoutLine = async (entityId) => {
+    const response = await api.post(`/entities/${entityId}/layout/line`);
+    return response.data;
+}
+
+export const adjustEnvironmentCamera = async (entityId, instruction, options = {}) => {
+    const response = await api.post(`/entities/${entityId}/layout/camera`, {
+        instruction: String(instruction || ''),
+    }, {
+        signal: options?.signal,
+    });
+    return response.data;
+}
+
 export const deleteEntity = async (entityId) => {
     const response = await api.delete(`/entities/${entityId}`);
     return response.data;
@@ -3148,8 +3162,21 @@ export const generateSceneScore = async (episodeId, payload) => {
     return response.data;
 };
 
-export const generateShotWhiteModel = async (shotId) => {
+export const generateShotWhiteModel = async (shotId, mode = 'animation') => {
     const response = await api.post(`/shots/${shotId}/white-model`, null, {
+        timeout: 600000,
+        params: { mode: mode === 'still' ? 'still' : 'animation' },
+    });
+    return response.data;
+};
+
+export const fetchShotBeatClay = async (shotId) => {
+    const response = await api.get(`/shots/${shotId}/beat-clay`);
+    return response.data;
+};
+
+export const mergeShotBeatClay = async (shotId) => {
+    const response = await api.post(`/shots/${shotId}/beat-clay-motion`, null, {
         timeout: 600000,
     });
     return response.data;
@@ -3158,6 +3185,24 @@ export const generateShotWhiteModel = async (shotId) => {
 export const generateSceneWhiteModel = async (episodeId, sceneMarker) => {
     const response = await api.post(`/episodes/${episodeId}/scene-white-model`, {
         scene_marker: sceneMarker,
+    }, {
+        timeout: 600000,
+    });
+    return response.data;
+};
+
+export const fetchBeatWhiteModel = async (episodeId, sceneMarker, beatId) => {
+    const response = await api.get(`/episodes/${episodeId}/scene-beat-white-model`, {
+        params: { scene_marker: sceneMarker, beat_id: beatId },
+    });
+    return response.data;
+};
+
+export const generateBeatWhiteModel = async (episodeId, sceneMarker, beatId, kind) => {
+    const response = await api.post(`/episodes/${episodeId}/scene-beat-white-model`, {
+        scene_marker: sceneMarker,
+        beat_id: beatId,
+        kind,
     }, {
         timeout: 600000,
     });

@@ -8,6 +8,7 @@ import {
     isStateDerivedEntity,
     mainQuadCellAddresses,
     planDerivedGridCell,
+    replaceSupersededEnvironmentRefUrl,
     resolveShotReferenceImageUrl,
     quadFailureEnvironmentNames,
     derivedMainRegenHint,
@@ -355,7 +356,7 @@ describe('saved quad cells', () => {
         assert.equal(specialPlan.position, '左上');
     });
 
-    it('uses the current four-grid cell and drops a portrait from the previous sheet', () => {
+    it('keeps a regenerated derivative portrait and drops a cell from the previous sheet', () => {
         const main = {
             id: 1,
             type: 'environment',
@@ -384,8 +385,17 @@ describe('saved quad cells', () => {
             name: '陆青',
             image_url: 'https://cdn.example/face.jpg',
         };
-        assert.equal(resolveShotReferenceImageUrl(derived, [main, derived]), 'https://cdn.example/tr.jpg');
+        assert.equal(resolveShotReferenceImageUrl(derived, [main, derived]), 'https://cdn.example/derived-old.jpg');
+        assert.equal(resolveShotReferenceImageUrl({ ...derived, image_url: '' }, [main, derived]), 'https://cdn.example/tr.jpg');
         assert.equal(resolveShotReferenceImageUrl(character, [character]), 'https://cdn.example/face.jpg');
+        assert.equal(
+            replaceSupersededEnvironmentRefUrl('https://cdn.example/tr.jpg', [main, derived], [derived]),
+            'https://cdn.example/derived-old.jpg',
+        );
+        assert.equal(
+            replaceSupersededEnvironmentRefUrl('https://cdn.example/other.jpg', [main, derived], [derived]),
+            'https://cdn.example/other.jpg',
+        );
 
         const rerunMain = {
             ...main,
@@ -683,9 +693,11 @@ describe('white model reference for the four-grid', () => {
             ['https://cdn.example/style.png', 'https://cdn.example/clay.png'],
             entity
         );
-        assert.match(applied.prompt, /^朝向参考：第一张参考图是这一处的白模四宫/);
+        assert.match(applied.prompt, /^朝向参考：第一张参考图是这一处的白模线稿四宫/);
         assert.doesNotMatch(applied.prompt, /占画面的比例照这张白模/);
-        assert.match(applied.prompt, /朝向边上的短划只标这一面/);
+        assert.match(applied.prompt, /线只标每一具的外轮廓/);
+        assert.match(applied.prompt, /大小和位置照线稿/);
+        assert.match(applied.prompt, /不抄白模的具体块体/);
         assert.match(applied.prompt, /颜色、材质、纹样、光线和光比按后面的文字/);
         assert.match(applied.prompt, /【主体外形】青砖墙/);
         assert.deepEqual(applied.refs, [
@@ -706,6 +718,17 @@ describe('white model reference for the four-grid', () => {
         assert.match(applied.prompt, /^朝向参考：/);
         assert.doesNotMatch(applied.prompt, /只锁四格/);
         assert.match(applied.prompt, /【四向拼图】左上望北/);
+    });
+
+    it('sends the line sheet ahead of the clay volume', () => {
+        const applied = applyWhiteModelQuadReference('【四向拼图】左上望北。', ['https://cdn.example/style.png'], {
+            custom_attributes: {
+                layout_image_url: 'https://cdn.example/clay.png',
+                layout_control_url: 'https://cdn.example/control.png',
+                layout_line_url: 'https://cdn.example/line.png',
+            },
+        });
+        assert.equal(applied.refs[0], 'https://cdn.example/line.png');
     });
 
     it('leaves the prompt and refs unchanged when no white model exists', () => {

@@ -30,6 +30,8 @@ class AIShotGenRequest(BaseModel):
     function_name: Optional[str] = None
     system_api_id: Optional[int] = None
     replace_existing: Optional[bool] = False
+    reference_image_urls: Optional[List[str]] = None
+    clay_reference: Optional[str] = None
 
 
 class AIShotRegenerateRequest(BaseModel):

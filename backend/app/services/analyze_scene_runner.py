@@ -1520,6 +1520,7 @@ async def execute_analyze_scene(
                 project_id=quad_project_id,
                 episode_id=quad_episode_id,
                 source_text=str(user_content or ""),
+                user_id=int(current_user_id or 0),
             )
             user_content = crop_quad_skill_input(str(user_content or ""))
             if facing_locks:
@@ -1574,9 +1575,17 @@ async def execute_analyze_scene(
             )
 
         # Construct messages
+        from app.services.script_analysis_flow.scene_clay import user_message_content
+
         messages = [
             {"role": "system", "content": system_instruction},
-            {"role": "user", "content": user_content}
+            {
+                "role": "user",
+                "content": user_message_content(
+                    user_content,
+                    getattr(request, "reference_image_urls", None) or [],
+                ),
+            },
         ]
 
         # Resolve script-analysis LLM config strictly from the function API dropdown order.
@@ -1862,13 +1871,34 @@ async def execute_analyze_scene(
                     and continuation_by_structure_loop < 3
                     and bool(accumulated.strip())
                 )
+                continue_due_to_quad_cutoff = False
+                if (
+                    is_environment_quad_stage
+                    and not continue_due_to_length
+                    and not continue_due_to_incomplete
+                    and seg_idx < max_segments
+                    and bool(accumulated.strip())
+                ):
+                    from app.services.script_analysis_flow.derived_env_ingest import (
+                        quad_response_cut_off,
+                    )
+
+                    continue_due_to_quad_cutoff = quad_response_cut_off(accumulated)
 
                 # Stop if not truncated.
-                if not continue_due_to_length and not continue_due_to_incomplete and not continue_due_to_structure:
+                if (
+                    not continue_due_to_length
+                    and not continue_due_to_incomplete
+                    and not continue_due_to_structure
+                    and not continue_due_to_quad_cutoff
+                ):
                     break
 
                 # Stop if provider returned nothing new.
                 if not raw_part.strip():
+                    break
+                # A repeat of the same cut-off tail does not finish the envelope.
+                if continue_due_to_quad_cutoff and not part_content.strip():
                     break
 
                 continuation_reason = "length"
@@ -1879,6 +1909,9 @@ async def execute_analyze_scene(
                     missing_detail = "还缺这些部分，必须补上：" + ", ".join(missing_sections) + "。"
                 elif continue_due_to_incomplete:
                     continuation_reason = "incomplete_stream"
+                elif continue_due_to_quad_cutoff:
+                    continuation_reason = "quad_cutoff"
+                    missing_detail = "四宫格 JSON 在半句处断开。把断开的名字和后面的格子写完，再关上 JSON。"
                 continuation_instruction = previous_output_notice(
                     detail=(
                         "已生成部分是上一条助手消息的全文，不是节选。"

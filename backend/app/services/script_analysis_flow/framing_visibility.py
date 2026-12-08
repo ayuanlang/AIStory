@@ -30,7 +30,9 @@ _STEPS = (
     ("五步", 3.6),
     ("三步", 2.2),
     ("两步", 1.4),
+    ("一条手臂", 0.7),
     ("一臂", 0.7),
+    ("一肩", 0.4),
     ("贴身", 0.4),
 )
 _LOOK = {"北": (0.0, 1.0), "南": (0.0, -1.0), "东": (1.0, 0.0), "西": (-1.0, 0.0)}
@@ -48,6 +50,23 @@ def _num(value: str, default: float = 0.0) -> float:
         return float(found.group(0))
     except ValueError:
         return default
+
+
+def _signed_meter(value: str, default: float = 0.0) -> float:
+    """东、北上的南或西是负向。数字自己带了正负号就照数字。"""
+    text = str(value or "").strip()
+    number = _num(text, default)
+    if text.startswith(("南", "西")):
+        rest = text[1:].strip()
+        if rest.startswith(("+", "-")):
+            return number
+        return -abs(number)
+    if text.startswith(("北", "东")):
+        rest = text[1:].strip()
+        if rest.startswith(("+", "-")):
+            return number
+        return abs(number)
+    return number
 
 
 def _beat_key(token: str) -> str:
@@ -174,6 +193,18 @@ def _split_beats(text: str) -> tuple[str, List[tuple[str, str]]]:
     return header, beats
 
 
+_COMPASS_FACE = {"东", "南", "西", "北", "上"}
+
+
+def _face_token(fields: Dict[str, str]) -> str:
+    """Opening compass. 罗盘朝向 wins; 朝向 is the same lock when the compass key is absent."""
+    for key in ("罗盘朝向", "朝向"):
+        token = str(fields.get(key) or "").strip()
+        if token in _COMPASS_FACE:
+            return token
+    return ""
+
+
 def _box_from(kind: str, fields: Dict[str, str]) -> Optional[Dict[str, Any]]:
     name = fields.get(kind) or fields.get("名") or ""
     if not name or name in {"地面", "天花"}:
@@ -204,6 +235,8 @@ def _box_from(kind: str, fields: Dict[str, str]) -> Optional[Dict[str, Any]]:
         ),
         "open_state": fields.get("开闭", ""),
         "relation": relation,
+        "pose": fields.get("姿态", ""),
+        "anchor": fields.get("锚", "") or fields.get("挂靠", ""),
         "stature": fields.get("体格", ""),
         "stature_m": _num(fields.get("身高", ""), 0.0),
         "chest_h": _num(fields.get("胸高", ""), 0.0),
@@ -229,8 +262,8 @@ def _camera_from_mirror(fields: Dict[str, str], beat: str) -> Optional[Dict[str,
     placed = "东" in fields and "北" in fields
     return {
         "beat": beat,
-        "east": _num(fields.get("东", "")),
-        "north": _num(fields.get("北", "")),
+        "east": _signed_meter(fields.get("东", "")),
+        "north": _signed_meter(fields.get("北", "")),
         "height": _num(fields.get("高", ""), 1.6),
         "look": look,
         "shot_size": shot_size,
@@ -243,6 +276,47 @@ def _camera_from_mirror(fields: Dict[str, str], beat: str) -> Optional[Dict[str,
     }
 
 
+def _axis_half(box: Dict[str, Any], look: str) -> float:
+    key = "along_north" if look in {"北", "南"} else "along_east"
+    return float(box.get(key) or 0.0) / 2.0
+
+
+def _step_out(east: float, north: float, look: str, gap: float) -> tuple:
+    if look == "北":
+        return east, north - gap
+    if look == "南":
+        return east, north + gap
+    if look == "东":
+        return east - gap, north
+    return east + gap, north
+
+
+def _point_inside(box: Dict[str, Any], east: float, north: float, height: float) -> bool:
+    return (
+        abs(east - float(box["east"])) < float(box["along_east"]) / 2.0 - 1e-4
+        and abs(north - float(box["north"])) < float(box["along_north"]) / 2.0 - 1e-4
+        and float(box["bottom"]) - 1e-4 < height < float(box["bottom"]) + float(box["height"]) + 1e-4
+    )
+
+
+def _lens_outside(host: Dict[str, Any], look: str, distance: float, boxes: Sequence[Dict[str, Any]], height: float) -> tuple:
+    """Camera sits outside the near face. The grade is that gap, not the distance to the center."""
+    east, north = _step_out(float(host["east"]), float(host["north"]), look, _axis_half(host, look) + distance)
+    host_name = str(host.get("name") or "")
+    for _pass in range(4):
+        moved = False
+        for box in boxes:
+            if str(box.get("name") or "") == host_name or box.get("transparent"):
+                continue
+            if not _point_inside(box, east, north, height):
+                continue
+            east, north = _step_out(float(box["east"]), float(box["north"]), look, _axis_half(box, look) + distance)
+            moved = True
+        if not moved:
+            break
+    return east, north
+
+
 def _derive_camera(fields: Dict[str, str], beat: str, boxes: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     look = fields.get("望", "")
     shot_size = str(fields.get("景别", "") or "").upper()
@@ -253,17 +327,8 @@ def _derive_camera(fields: Dict[str, str], beat: str, boxes: Sequence[Dict[str, 
     if host is None:
         return None
     distance = _distance(fields.get("机位距", ""))
-    east = float(host["east"])
-    north = float(host["north"])
-    if look == "北":
-        north -= distance
-    elif look == "南":
-        north += distance
-    elif look == "东":
-        east -= distance
-    else:
-        east += distance
     eye = float(host.get("eye") or host["bottom"] + host["height"] * 0.5)
+    east, north = _lens_outside(host, look, distance, boxes, eye)
     height_word = fields.get("机高", "")
     if "略高" in height_word:
         eye += 0.15
@@ -302,17 +367,35 @@ def _match_box(token: str, boxes: Sequence[Dict[str, Any]]) -> Optional[Dict[str
     return None
 
 
+def _light_row(fields: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    name = str(fields.get("光") or "").strip()
+    if not name or "东" not in fields or "北" not in fields:
+        return None
+    return {
+        "name": name,
+        "east": _num(fields.get("东", "")),
+        "north": _num(fields.get("北", "")),
+        "height": _num(fields.get("高", ""), 1.5),
+        "kind": str(fields.get("种类") or "灯").strip() or "灯",
+    }
+
+
 def parse_framing(text: str) -> Dict[str, Any]:
     """Read white-model boxes and one camera per beat."""
     header, beats = _split_beats(text)
     boxes: List[Dict[str, Any]] = []
+    lights: List[Dict[str, Any]] = []
     mirrors: Dict[str, Dict[str, Any]] = {}
     for fields in _lines_of(header):
+        lamp = _light_row(fields)
+        if lamp is not None:
+            lights.append(lamp)
         for kind in ("具", "人", "件"):
             if kind in fields:
                 box = _box_from(kind, fields)
                 if box is not None:
                     box["beat"] = _beat_key(fields.get("拍", "开场")) or "开场"
+                    box["face"] = _face_token(fields)
                     boxes.append(box)
         if "镜" in fields:
             camera = _camera_from_mirror(fields, _beat_key(fields.get("镜", "")))
@@ -320,6 +403,8 @@ def parse_framing(text: str) -> Dict[str, Any]:
                 mirrors[camera["beat"]] = camera
     shots: List[Dict[str, Any]] = []
     beat_boxes: Dict[str, List[Dict[str, Any]]] = {}
+    previous_people: List[Dict[str, Any]] = []
+    previous_props: List[Dict[str, Any]] = []
     for beat_id, body in beats:
         key = _beat_key(beat_id)
         body_rows = _lines_of(body)
@@ -332,16 +417,25 @@ def parse_framing(text: str) -> Dict[str, Any]:
                 box = _box_from(kind, fields)
                 if box is None:
                     continue
+                box["face"] = _face_token(fields)
                 if kind in present:
                     present[kind].append(box)
                     continue
                 local = [item for item in local if item["name"] != box["name"]]
                 local.append(box)
+        carried = {"人": previous_people, "件": previous_props}
         for kind, rows in present.items():
             if rows:
                 local.extend(rows)
+                carried[kind] = rows
+            elif carried[kind]:
+                local.extend(dict(box) for box in carried[kind])
             else:
-                local.extend(box for box in boxes if box.get("kind") == kind and box.get("beat") in {"开场", "", key})
+                opening = [box for box in boxes if box.get("kind") == kind and box.get("beat") in {"开场", "", key}]
+                local.extend(opening)
+                carried[kind] = opening
+        previous_people = [box for box in local if box.get("kind") == "人"]
+        previous_props = [box for box in local if box.get("kind") == "件"]
         for fields in body_rows:
             if "镜" in fields:
                 camera = _camera_from_mirror(fields, key)
@@ -377,7 +471,7 @@ def parse_framing(text: str) -> Dict[str, Any]:
         camera["field"] = _field_of(str(camera.get("shot_size") or ""), explicit, distance)
         shots.append(camera)
         beat_boxes[key] = local
-    return {"boxes": boxes, "shots": shots, "beat_boxes": beat_boxes}
+    return {"boxes": boxes, "shots": shots, "beat_boxes": beat_boxes, "lights": lights}
 
 
 def _target(box: Dict[str, Any]) -> tuple[float, float, float]:
@@ -469,13 +563,13 @@ def _segment_hits(origin: Sequence[float], target: Sequence[float], box: Dict[st
 
 
 def _posture(box: Dict[str, Any]) -> str:
-    bottom = float(box["bottom"])
-    height = float(box["height"])
-    if bottom >= 0.25 and height <= 0.55:
+    """Only the pose the physical layout returned. A raised box is not sitting."""
+    token = str(box.get("pose") or "").strip()
+    if token in {"站", "坐"}:
+        return token
+    if token in {"卧", "躺"}:
         return "躺"
-    if bottom >= 0.25:
-        return "坐"
-    return "站"
+    return ""
 
 
 def _is_child(box: Dict[str, Any]) -> bool:
@@ -550,6 +644,10 @@ def _is_seat(person: Dict[str, Any], furniture: Dict[str, Any]) -> bool:
         return False
     if not _plan_overlap(person, furniture):
         return False
+    if str(person.get("pose") or "") == "坐" and any(word in str(furniture.get("name") or "") for word in ("椅", "凳", "沙发")):
+        anchor = str(person.get("anchor") or "")
+        if not anchor or anchor == str(furniture.get("name") or ""):
+            return True
     top = float(furniture["bottom"]) + float(furniture["height"])
     bottom = float(person["bottom"])
     if abs(bottom - top) <= 0.08:
@@ -653,6 +751,68 @@ def _body_points(box: Dict[str, Any]) -> List[tuple]:
     return [(name, (east, north, z)) for name, z in (("头", marks.get("头")), ("胸", marks.get("胸")), ("腰", marks.get("腰")), ("腿", marks.get("腿"))) if z is not None]
 
 
+def _normal_axis(wall: Dict[str, Any]) -> str:
+    return "east" if float(wall["along_east"]) <= float(wall["along_north"]) else "north"
+
+
+def _is_wall(box: Dict[str, Any]) -> bool:
+    if box.get("kind") != "具":
+        return False
+    return box.get("relation") == "墙皮" or "墙" in str(box.get("name") or "")
+
+
+def _wall_covers_opening(wall: Dict[str, Any], opening: Dict[str, Any]) -> bool:
+    """A thicker wall box on the same plane hides the opening that is cut into it."""
+    if not _is_wall(wall):
+        return False
+    if not (opening.get("transparent") or opening.get("relation") in {"开口", "门洞", "窗洞"}):
+        return False
+    axis = _normal_axis(wall)
+    other = "north" if axis == "east" else "east"
+    wall_half = float(wall["along_east" if axis == "east" else "along_north"]) / 2.0
+    if abs(float(opening[axis]) - float(wall[axis])) > wall_half + 0.2:
+        return False
+    long_half = float(wall["along_north" if axis == "east" else "along_east"]) / 2.0
+    return abs(float(opening[other]) - float(wall[other])) <= long_half + 0.2
+
+
+def _mount_attached(boxes: Sequence[Dict[str, Any]]) -> None:
+    """贴上 shares the wall's mounting plane. The box center moves onto the indoor face."""
+    walls = [box for box in boxes if _is_wall(box)]
+    for piece in boxes:
+        if piece.get("relation") not in {"贴上", "贴墙"}:
+            continue
+        host = None
+        host_gap = 1e9
+        for wall in walls:
+            if wall["name"] == piece["name"]:
+                continue
+            axis = _normal_axis(wall)
+            other = "north" if axis == "east" else "east"
+            gap = abs(float(piece[axis]) - float(wall[axis]))
+            long_half = float(wall["along_north" if axis == "east" else "along_east"]) / 2.0
+            if gap > 0.05:
+                continue
+            if abs(float(piece[other]) - float(wall[other])) > long_half + 0.2:
+                continue
+            if gap < host_gap:
+                host = wall
+                host_gap = gap
+        if host is None:
+            continue
+        axis = _normal_axis(host)
+        sign = -1.0 if float(host[axis]) >= 0.0 else 1.0
+        wall_half = float(host["along_east" if axis == "east" else "along_north"]) / 2.0
+        piece_half = float(piece["along_east" if axis == "east" else "along_north"]) / 2.0
+        piece[axis] = float(host[axis]) + sign * (wall_half + piece_half)
+
+
+def _sample_points(box: Dict[str, Any]) -> List[List[float]]:
+    points = [_target(box), *_corners(box)]
+    points.append((float(box["east"]), float(box["north"]), float(box["bottom"]) + float(box["height"])))
+    return [list(point) for point in points]
+
+
 def _plan_between(origin: Sequence[float], target: Sequence[float], box: Dict[str, Any]) -> bool:
     bounds = (
         (float(box["east"]) - float(box["along_east"]) / 2.0, float(box["east"]) + float(box["along_east"]) / 2.0),
@@ -706,7 +866,7 @@ def _occluder(camera: Dict[str, Any], box: Dict[str, Any], boxes: Sequence[Dict[
             if float(target[2]) <= float(cover[1]) + 0.02 and _plan_between(origin, target, other):
                 return str(other["name"])
             continue
-        if _segment_hits(origin, target, other):
+        if _segment_hits(origin, target, other) and not _wall_covers_opening(other, box):
             return str(other["name"])
     return ""
 
@@ -769,6 +929,261 @@ def _join(names: Sequence[str]) -> str:
     return "，".join(names) if names else "无"
 
 
+_TOWARD_CAMERA = {
+    "北": {"北": "背面", "东": "右侧面", "南": "正面", "西": "左侧面"},
+    "东": {"东": "背面", "南": "右侧面", "西": "正面", "北": "左侧面"},
+    "南": {"南": "背面", "西": "右侧面", "北": "正面", "东": "左侧面"},
+    "西": {"西": "背面", "北": "右侧面", "东": "正面", "南": "左侧面"},
+}
+_LIGHT_AIM = {
+    "画面左": "画面右",
+    "画面右": "画面左",
+    "靠近镜头": "远离镜头",
+    "远离镜头": "靠近镜头",
+    "上方": "下方",
+    "下方": "上方",
+    "镜头后方": "远离镜头",
+}
+_LIGHT_PATCH = {
+    ("正面", "画面左"): "右颊，左颊是暗面",
+    ("正面", "画面右"): "左颊，右颊是暗面",
+    ("正面", "靠近镜头"): "左右颊都在受光里",
+    ("正面", "远离镜头"): "脸是暗面，轮廓在肩后",
+    ("左侧面", "画面左"): "左颊朝画面左的前缘受光",
+    ("左侧面", "画面右"): "左颊是暗面，轮廓在后缘",
+    ("左侧面", "靠近镜头"): "左颊迎光",
+    ("左侧面", "远离镜头"): "左颊是暗面",
+    ("右侧面", "画面右"): "右颊朝画面右的前缘受光",
+    ("右侧面", "画面左"): "右颊是暗面，轮廓在后缘",
+    ("右侧面", "靠近镜头"): "右颊迎光",
+    ("右侧面", "远离镜头"): "右颊是暗面",
+    ("背面", "画面左"): "左后肩",
+    ("背面", "画面右"): "右后肩",
+    ("背面", "靠近镜头"): "后颈和后肩迎光",
+    ("背面", "远离镜头"): "后背是暗面，轮廓在后颈两侧",
+}
+_FACE_AXIS = {"北": (0.0, 1.0), "南": (0.0, -1.0), "东": (1.0, 0.0), "西": (-1.0, 0.0)}
+_KEY_NAME_RE = re.compile(r"光质=([^\s｜\|，,。\n]+)")
+
+
+def light_side(east: float, north: float) -> str:
+    if abs(east) >= abs(north):
+        return "东" if east >= 0 else "西"
+    return "北" if north >= 0 else "南"
+
+
+def light_relation(face: str, side: str) -> str:
+    if face not in _FACE_AXIS or side not in _FACE_AXIS:
+        return "无"
+    fx, fy = _FACE_AXIS[face]
+    sx, sy = _FACE_AXIS[side]
+    dot = fx * sx + fy * sy
+    if dot > 0.5:
+        return "迎光"
+    if dot < -0.5:
+        return "背光"
+    return "侧光"
+
+
+def _light_blocked(origin: Sequence[float], target: Sequence[float], boxes: Sequence[Dict[str, Any]], person: str, host: str) -> str:
+    host_box = next((box for box in boxes if str(box.get("name") or "") == host), None)
+    for other in boxes:
+        name = str(other.get("name") or "")
+        if name in {person, host}:
+            continue
+        if other.get("transparent") or other.get("relation") in {"地面", "天花"}:
+            continue
+        if other.get("open_state") in {"全开", "半开"}:
+            continue
+        if host_box is not None and _wall_covers_opening(other, host_box):
+            continue
+        if _segment_hits(origin, target, other):
+            return name
+    return ""
+
+
+def _coming_from_offset(depth: float, lateral: float, vertical: float) -> str:
+    """Where the light sits relative to the head, in this camera's axes."""
+    ranked = (
+        (abs(lateral), 3, "画面右" if lateral >= 0 else "画面左"),
+        (abs(depth), 2, "远离镜头" if depth >= 0 else "靠近镜头"),
+        (abs(vertical), 1, "上方" if vertical >= 0 else "下方"),
+    )
+    return max(ranked)[2]
+
+
+def _point_fixture(lamp: Dict[str, Any]) -> Dict[str, Any]:
+    kind = str(lamp.get("kind") or "")
+    return {
+        "name": str(lamp.get("name") or ""),
+        "kind": "具",
+        "east": float(lamp["east"]),
+        "north": float(lamp["north"]),
+        "bottom": float(lamp["height"]) - 0.02,
+        "along_east": 0.04,
+        "along_north": 0.04,
+        "height": 0.04,
+        "transparent": kind in {"窗", "天光"},
+        "relation": "窗洞" if kind == "窗" else "",
+    }
+
+
+def _light_fixture(lamp: Dict[str, Any], boxes: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The opening or lamp that can enter the frame. A sun point and a marker cube do not."""
+    name = str(lamp.get("name") or "")
+    kind = str(lamp.get("kind") or "")
+    if kind == "天光" or name in {"天光", "天幕"}:
+        windows = [
+            box for box in boxes
+            if box.get("kind") not in {"人", "件"}
+            and (box.get("transparent") or box.get("relation") in {"窗洞", "开口"})
+        ]
+        if windows:
+            return min(
+                windows,
+                key=lambda box: (float(box["east"]) - float(lamp["east"])) ** 2 + (float(box["north"]) - float(lamp["north"])) ** 2,
+            )
+        return _point_fixture(lamp)
+    host_name = name[:-2] if name.endswith("光源") else name
+    for box in boxes:
+        if box.get("kind") in {"人", "件"}:
+            continue
+        if str(box.get("name") or "").endswith("光源"):
+            continue
+        if str(box.get("name") or "") in {name, host_name}:
+            return box
+    return _point_fixture(lamp)
+
+
+def _view_blocked(camera: Dict[str, Any], fixture: Dict[str, Any], boxes: Sequence[Dict[str, Any]]) -> str:
+    origin = (float(camera["east"]), float(camera["north"]), float(camera["height"]))
+    target = _target(fixture)
+    for other in boxes:
+        if str(other.get("name") or "") == str(fixture.get("name") or ""):
+            continue
+        if other.get("transparent") or other.get("relation") in {"地面", "天花"}:
+            continue
+        if other.get("open_state") in {"全开", "半开"}:
+            continue
+        if _wall_covers_opening(other, fixture):
+            continue
+        if _segment_hits(origin, target, other):
+            return str(other.get("name") or "")
+    return ""
+
+
+def _fixture_place(camera: Dict[str, Any], fixture: Dict[str, Any], boxes: Sequence[Dict[str, Any]]) -> str:
+    depth, inside = _in_frustum(camera, fixture)
+    if depth <= 0.05:
+        return "镜后"
+    if not inside:
+        return "景别外"
+    if _view_blocked(camera, fixture, boxes):
+        return "遮挡"
+    return "画内"
+
+
+def read_light(
+    person: Dict[str, Any],
+    lamp: Dict[str, Any],
+    look: str,
+    boxes: Sequence[Dict[str, Any]],
+    occluder: Optional[str] = None,
+    camera: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    """Head-to-key ray in this shot's camera. The fixture is in frame, behind it, or outside it."""
+    dx = float(lamp["east"]) - float(person["east"])
+    dy = float(lamp["north"]) - float(person["north"])
+    side = light_side(dx, dy)
+    face = str(person.get("face") or "")
+    toward = _TOWARD_CAMERA.get(look, {}).get(face, "")
+    head_z = float(person.get("eye") or person["bottom"] + person["height"] * 0.9)
+    depth, lateral, vertical = _depth_and_lateral(
+        look,
+        {"east": person["east"], "north": person["north"], "height": head_z, "look": look},
+        (float(lamp["east"]), float(lamp["north"]), float(lamp["height"])),
+    )
+    coming = _coming_from_offset(depth, lateral, vertical)
+    place = ""
+    if camera is not None and str(camera.get("look") or "") in _FACE_AXIS and "east" in camera:
+        place = _fixture_place(camera, _light_fixture(lamp, boxes), boxes)
+        if place == "镜后":
+            coming = "镜头后方"
+    if occluder is None:
+        blocked = _light_blocked(
+            (float(person["east"]), float(person["north"]), head_z),
+            (float(lamp["east"]), float(lamp["north"]), float(lamp["height"])),
+            boxes,
+            str(person.get("name") or ""),
+            str(lamp.get("name") or ""),
+        )
+    else:
+        blocked = occluder
+    return {
+        "person": str(person.get("name") or ""),
+        "light": str(lamp.get("name") or ""),
+        "place": place,
+        "side": side,
+        "coming": coming,
+        "going": _LIGHT_AIM.get(coming, ""),
+        "relation": light_relation(face, side),
+        "blocked": blocked,
+        "toward": toward,
+        "patch": "" if blocked or place == "镜后" else _LIGHT_PATCH.get((toward, coming), ""),
+    }
+
+
+def _lights_of(parsed: Dict[str, Any], extra: str = "") -> List[Dict[str, Any]]:
+    lamps = [dict(item) for item in parsed.get("lights") or [] if item.get("name")]
+    if lamps:
+        return lamps
+    named = _KEY_NAME_RE.search(str(extra or ""))
+    if named is None:
+        return []
+    name = named.group(1).strip()
+    if not name or name == "无":
+        return []
+    if name in {"天光", "天幕"}:
+        side = "南"
+        marked = re.search(r"受光开口=(东|南|西|北)", str(extra or ""))
+        if marked:
+            side = marked.group(1)
+        east, north = {"东": (12.0, 0.0), "西": (-12.0, 0.0), "南": (0.0, -12.0), "北": (0.0, 12.0)}[side]
+        return [{"name": name, "east": east, "north": north, "height": 8.0, "kind": "天光"}]
+    host = _match_box(name, parsed.get("boxes") or [])
+    if host is None:
+        return []
+    return [{
+        "name": name,
+        "east": float(host["east"]),
+        "north": float(host["north"]),
+        "height": float(host["bottom"]) + float(host["height"]) * 0.5,
+        "kind": "窗" if host.get("transparent") else "灯",
+    }]
+
+
+def format_light_block(shots: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, str]], source: str) -> str:
+    if not rows:
+        return ""
+    lines = ["【受光测算】", f"来源={source}｜依据=相机投影"]
+    order = {shot["beat"]: index for index, shot in enumerate(shots)}
+    for row in sorted(rows, key=lambda item: (order.get(item["beat"], 0), item["person"])):
+        lines.append("｜".join([
+            f"B{row['beat']}",
+            f"人={row['person']}",
+            f"光={row['light']}",
+            f"位={row.get('place') or '无'}",
+            f"侧={row['side']}",
+            f"来向={row['coming']}",
+            f"射向={row['going']}",
+            f"关系={row['relation']}",
+            f"挡={row['blocked'] or '无'}",
+            f"朝镜头={row['toward'] or '无'}",
+            f"打在={row['patch'] or '无'}",
+        ]))
+    return "\n".join(lines)
+
+
 def format_block(shots: Sequence[Dict[str, Any]], grouped: Dict[str, Dict[str, List[str]]], source: str) -> str:
     lines = ["【可见范围】", f"来源={source}｜依据=景别+机位"]
     for shot in shots:
@@ -822,6 +1237,42 @@ def point_in_frame(scene, cam, target):
     co = world_to_camera_view(scene, cam, target)
     return co.z > 0.05 and 0.0 <= co.x <= 1.0 and 0.0 <= co.y <= 1.0
 
+def fixture_place(scene, cam, points):
+    in_front = False
+    inside = False
+    for point in points:
+        co = world_to_camera_view(scene, cam, Vector(point))
+        if co.z <= 0.05:
+            continue
+        in_front = True
+        if 0.0 <= co.x <= 1.0 and 0.0 <= co.y <= 1.0:
+            inside = True
+    if not in_front:
+        return "镜后"
+    if not inside:
+        return "景别外"
+    return "画内"
+
+def source_words(cam, head, lamp):
+    basis = cam.matrix_world.to_3x3()
+    right = basis @ Vector((1.0, 0.0, 0.0))
+    up = basis @ Vector((0.0, 1.0, 0.0))
+    forward = basis @ Vector((0.0, 0.0, -1.0))
+    src = lamp - head
+    ranked = [
+        (abs(src.dot(right)), 3, "画面右" if src.dot(right) >= 0 else "画面左"),
+        (abs(src.dot(forward)), 2, "远离镜头" if src.dot(forward) >= 0 else "靠近镜头"),
+        (abs(src.dot(up)), 1, "上方" if src.dot(up) >= 0 else "下方"),
+    ]
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    coming = ranked[0][2]
+    opposite = {{
+        "画面左": "画面右", "画面右": "画面左",
+        "靠近镜头": "远离镜头", "远离镜头": "靠近镜头",
+        "上方": "下方", "下方": "上方",
+    }}
+    return coming, opposite[coming]
+
 LOOK = {{"北": Vector((0.0, 1.0, 0.0)), "南": Vector((0.0, -1.0, 0.0)), "东": Vector((1.0, 0.0, 0.0)), "西": Vector((-1.0, 0.0, 0.0))}}
 
 scene = bpy.context.scene
@@ -867,9 +1318,38 @@ for shot in PAYLOAD["shots"]:
         occluder = ""
         if hit and obj is not None and obj.name != box["name"]:
             occluder = obj.name
-        co = point_in_frame(scene, cam, target)
+        co = False
+        for point in box.get("points") or [box["target"]]:
+            if point_in_frame(scene, cam, Vector(point)):
+                co = True
+                break
         probes.append({{"name": box["name"], "in_frustum": bool(co), "occluder": occluder}})
-    results.append({{"beat": shot["beat"], "probes": probes}})
+    light_hits = []
+    for item in shot.get("lights") or []:
+        head = Vector(item["head"])
+        target = Vector((float(item["east"]), float(item["north"]), float(item["height"])))
+        direction = target - head
+        distance = direction.length
+        occluder = ""
+        if distance >= 0.05:
+            direction.normalize()
+            hit, _loc, _normal, _face, obj, _matrix = scene.ray_cast(depsgraph, head + direction * 0.05, direction, distance=max(0.0, distance - 0.08))
+            if hit and obj is not None and obj.name not in (item["person"], item["name"]):
+                occluder = obj.name
+        points = item.get("points") or [[item["east"], item["north"], item["height"]]]
+        place = fixture_place(scene, cam, points)
+        coming, going = source_words(cam, head, target)
+        if place == "镜后":
+            coming, going = "镜头后方", "远离镜头"
+        light_hits.append({{
+            "person": item["person"],
+            "light": item["name"],
+            "occluder": occluder,
+            "place": place,
+            "coming": coming,
+            "going": going,
+        }})
+    results.append({{"beat": shot["beat"], "probes": probes, "lights": light_hits}})
     bpy.data.objects.remove(cam, do_unlink=True)
 
 with open(OUT, "w", encoding="utf-8") as handle:
@@ -878,9 +1358,26 @@ with open(OUT, "w", encoding="utf-8") as handle:
 
 
 def _blender_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    lamps = [item for item in parsed.get("lights") or [] if item.get("name")]
     shots = []
     for shot in parsed["shots"]:
         boxes = parsed["beat_boxes"].get(shot["beat"], [])
+        rays = []
+        for person in boxes:
+            if person.get("kind") != "人":
+                continue
+            head_z = float(person.get("eye") or person["bottom"] + person["height"] * 0.9)
+            for lamp in lamps:
+                fixture = _light_fixture(lamp, boxes)
+                rays.append({
+                    "person": person["name"],
+                    "name": lamp["name"],
+                    "head": [float(person["east"]), float(person["north"]), head_z],
+                    "east": float(lamp["east"]),
+                    "north": float(lamp["north"]),
+                    "height": float(lamp["height"]),
+                    "points": _sample_points(fixture),
+                })
         shots.append({
             "beat": shot["beat"],
             "east": shot["east"],
@@ -889,9 +1386,10 @@ def _blender_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
             "look": shot["look"],
             "field": shot["field"],
             "boxes": [
-                {"name": box["name"], "target": list(_target(box))}
+                {"name": box["name"], "target": list(_target(box)), "points": _sample_points(box)}
                 for box in boxes
             ],
+            "lights": rays,
         })
     opaque = []
     seen = set()
@@ -961,29 +1459,174 @@ def _merge_probes(camera: Dict[str, Any], boxes: Sequence[Dict[str, Any]], blend
         if name not in base:
             continue
         base[name]["in_frustum"] = bool(probe.get("in_frustum"))
-        base[name]["occluder"] = str(probe.get("occluder") or "")
+        occluder = str(probe.get("occluder") or "")
+        target = next((box for box in boxes if str(box["name"]) == name), None)
+        blocker = next((box for box in boxes if str(box["name"]) == occluder), None)
+        if target is not None and blocker is not None and _wall_covers_opening(blocker, target):
+            occluder = ""
+        base[name]["occluder"] = occluder
     return list(base.values())
 
 
-def visible_range_block(framing_text: str, *, use_blender: bool = True) -> str:
-    """Build 【可见范围】 from the framing draft. Empty when the draft has no camera."""
+def _prefer_shot_light(row: Dict[str, str], viewed: Dict[str, str]) -> None:
+    """The shot camera's projection replaces the text estimate. A wall in front still blocks."""
+    place = str(viewed.get("place") or "")
+    if place in {"镜后", "景别外"}:
+        row["place"] = place
+    elif place == "画内" and row.get("place") != "遮挡":
+        row["place"] = "画内"
+    if row.get("place") == "镜后":
+        row["coming"] = "镜头后方"
+        row["going"] = "远离镜头"
+        row["patch"] = ""
+        return
+    coming = str(viewed.get("coming") or "")
+    if not coming:
+        return
+    row["coming"] = coming
+    row["going"] = str(viewed.get("going") or "") or _LIGHT_AIM.get(coming, "")
+    if row.get("blocked"):
+        row["patch"] = ""
+    else:
+        row["patch"] = _LIGHT_PATCH.get((row.get("toward") or "", coming), "")
+
+
+def _light_rows(parsed: Dict[str, Any], blender_rows: Optional[List[Dict[str, Any]]]) -> List[Dict[str, str]]:
+    lamps = [item for item in parsed.get("lights") or [] if item.get("name")]
+    if not lamps:
+        return []
+    measured: Dict[tuple, Dict[str, str]] = {}
+    if blender_rows:
+        for item in blender_rows:
+            beat = str(item.get("beat") or "")
+            for hit in item.get("lights") or []:
+                measured[(beat, str(hit.get("person") or ""), str(hit.get("light") or ""))] = {
+                    "occluder": str(hit.get("occluder") or ""),
+                    "place": str(hit.get("place") or ""),
+                    "coming": str(hit.get("coming") or ""),
+                    "going": str(hit.get("going") or ""),
+                }
+    rows: List[Dict[str, str]] = []
+    for shot in parsed["shots"]:
+        boxes = parsed["beat_boxes"].get(shot["beat"], [])
+        for person in boxes:
+            if person.get("kind") != "人":
+                continue
+            for lamp in lamps:
+                key = (str(shot["beat"]), str(person.get("name") or ""), str(lamp.get("name") or ""))
+                viewed = measured.get(key)
+                row = read_light(
+                    person,
+                    lamp,
+                    str(shot.get("look") or ""),
+                    boxes,
+                    occluder=None if viewed is None else viewed.get("occluder") or "",
+                    camera=shot,
+                )
+                if viewed is not None:
+                    _prefer_shot_light(row, viewed)
+                row["beat"] = str(shot["beat"])
+                rows.append(row)
+    return rows
+
+
+def parse_angle_block(text: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Coordinates exported from each beat's angle white model. Lamps stay out of the visibility list."""
+    match = re.search(r"【角度白膜】([\s\S]*?)【/角度白膜】", str(text or ""))
+    if match is None:
+        return {}
+    current = ""
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for raw in match.group(1).splitlines():
+        fields = _fields(raw)
+        if not fields:
+            continue
+        if "拍" in fields and "名" not in fields:
+            current = _beat_key(fields.get("拍", ""))
+            grouped.setdefault(current, [])
+            continue
+        if not current or "名" not in fields:
+            continue
+        kind = str(fields.get("种类") or "具").strip()
+        if kind == "光":
+            continue
+        if kind not in {"人", "件", "具"}:
+            kind = "具"
+        bottom = _num(fields.get("底", ""))
+        height = max(0.05, _num(fields.get("高", ""), 0.2))
+        pose = str(fields.get("姿态") or "").strip()
+        grouped[current].append({
+            "name": str(fields.get("名") or "").strip(),
+            "kind": kind,
+            "east": _num(fields.get("东", "")),
+            "north": _num(fields.get("北", "")),
+            "bottom": bottom,
+            "along_east": max(0.05, _num(fields.get("沿东", ""), 0.4)),
+            "along_north": max(0.05, _num(fields.get("沿北", ""), 0.4)),
+            "height": height,
+            "eye": bottom + height * (0.88 if pose == "坐" else 0.9),
+            "transparent": False,
+            "open_state": "",
+            "relation": "",
+            "pose": pose,
+            "face": str(fields.get("朝向") or "").strip(),
+        })
+    return {beat: rows for beat, rows in grouped.items() if rows}
+
+
+def overlay_angle_boxes(parsed: Dict[str, Any], angle_text: str) -> bool:
+    """Replace a beat's boxes with the angle white model's exported positions and facing."""
+    grouped = parse_angle_block(angle_text)
+    if not grouped:
+        return False
+    used = False
+    for shot in parsed.get("shots") or []:
+        rows = grouped.get(str(shot.get("beat") or ""))
+        if not rows:
+            continue
+        parsed["beat_boxes"][shot["beat"]] = [dict(row) for row in rows]
+        used = True
+    return used
+
+
+def visible_range_block(framing_text: str, *, use_blender: bool = True, env_text: str = "", angle_text: str = "") -> str:
+    """Build 【可见范围】 from the framing draft. Empty when the draft has no camera.
+
+    An angle-white-model export replaces the text boxes for the beats it covers.
+    """
     parsed = parse_framing(framing_text)
     if not parsed["shots"]:
         return ""
+    used_angle = overlay_angle_boxes(parsed, angle_text)
+    for boxes in parsed["beat_boxes"].values():
+        _mount_attached(boxes)
+    parsed["lights"] = _lights_of(parsed, framing_text + "\n" + str(env_text or ""))
     blender_rows = measure_with_blender(parsed) if use_blender else None
-    source = "Blender" if blender_rows else "测算"
+    if used_angle:
+        source = "角度白膜"
+    else:
+        source = "Blender" if blender_rows else "测算"
     grouped: Dict[str, Dict[str, List[str]]] = {}
     for shot in parsed["shots"]:
         boxes = parsed["beat_boxes"].get(shot["beat"], [])
         probes = _merge_probes(shot, boxes, blender_rows)
         grouped[shot["beat"]] = classify_shot(shot, boxes, probes)
-    return format_block(parsed["shots"], grouped, source)
+    block = format_block(parsed["shots"], grouped, source)
+    light_rows = _light_rows(parsed, blender_rows)
+    light_block = format_light_block(parsed["shots"], light_rows, source)
+    if not light_block:
+        return block
+    return f"{block}\n\n{light_block}"
 
 
-def prepend_visibility_range(staging_text: str, framing_text: str) -> str:
-    """Put the measured range in front of the staging scene. Keep the framing draft unchanged."""
-    block = visible_range_block(framing_text)
+def prepend_visibility_range(staging_text: str, framing_text: str, env_text: str = "", angle_text: str = "") -> str:
+    """Put the measured range in front of the staging scene. Keep the framing draft unchanged.
+
+    angle_text is the Blender export. Its meters stay out of the staging prompt.
+    """
+    block = visible_range_block(framing_text, env_text=env_text, angle_text=angle_text)
     if not block:
         return staging_text
     body = re.sub(r"【可见范围】[\s\S]*?(?=\n【|\n\[|\Z)", "", str(staging_text or "")).strip()
+    body = re.sub(r"【受光测算】[\s\S]*?(?=\n【|\n\[|\Z)", "", body).strip()
     return f"{block}\n\n{body}".strip()

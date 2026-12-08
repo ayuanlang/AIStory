@@ -410,6 +410,8 @@ def _is_special_cut_ns(entity: Any) -> bool:
 
 def _is_plain_grid_crop_ns(entity: Any) -> bool:
     """Angle crop whose shot reference is one cell of the current four-grid."""
+    if str(attrs_of(entity).get("derived_kind") or "").strip() in {"oblique", "camera_raise"}:
+        return False
     if not is_environment_entity(entity) or _is_state_derived_ns(entity) or _is_special_cut_ns(entity):
         return False
     if is_derived_main_environment_entity(entity) or is_main_environment_entity(entity):
@@ -528,33 +530,114 @@ def _find_owning_main_row(row: Dict[str, Any], pool: List[Dict[str, Any]]) -> Op
     return matches[0]
 
 
+def _reused_plate_url(
+    row: Dict[str, Any],
+    entity_lookup: Optional[Dict[str, Dict[str, Any]]],
+) -> str:
+    key = str(_row_custom_attributes(row).get("plate_reuse_key") or "").strip()
+    if not key:
+        return ""
+    own_id = str(row.get("id") or row.get("entity_id") or "")
+    for candidate in _iter_unique_entity_rows(entity_lookup):
+        if str(candidate.get("id") or candidate.get("entity_id") or "") == own_id and own_id:
+            continue
+        if str(_row_custom_attributes(candidate).get("plate_reuse_key") or "").strip() != key:
+            continue
+        url = str(candidate.get("image_url") or "").strip()
+        if url:
+            return url
+    return ""
+
+
+def _plain_crop_cell_url(
+    row: Dict[str, Any],
+    entity_lookup: Optional[Dict[str, Dict[str, Any]]],
+    *,
+    allow_stale: bool = False,
+) -> str:
+    entity = _row_namespace(row)
+    if not _is_plain_grid_crop_ns(entity):
+        return ""
+    main = _find_owning_main_row(row, _iter_unique_entity_rows(entity_lookup))
+    if not main:
+        return ""
+    angle = derived_view_angle(entity)
+    if angle is None:
+        return ""
+    crop = resolve_grid_for_angle(int(angle), str(main.get("generation_prompt_cn") or ""))
+    position = str(crop.get("position") or "")
+    if not position:
+        return ""
+    source = "" if allow_stale else str(main.get("image_url") or "").strip()
+    return str(_quad_cell_urls(main, source, allow_stale=allow_stale).get(position) or "").strip()
+
+
 def _resolve_shot_reference_image_url(
     row: Optional[Dict[str, Any]],
     entity_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> str:
-    """Current four-grid cell for a plain angle crop; omit a cell from the previous sheet."""
+    """Asset image after a regen. A plain crop with no portrait still uses the current cell."""
     own = str((row or {}).get("image_url") or "").strip()
     if not isinstance(row, dict):
         return own
+    if str(_row_custom_attributes(row).get("derived_kind") or "").strip() == "oblique" and not own:
+        reused = _reused_plate_url(row, entity_lookup)
+        if reused:
+            return reused
     entity = _row_namespace(row)
     if not _is_plain_grid_crop_ns(entity):
         return own
-    main = _find_owning_main_row(row, _iter_unique_entity_rows(entity_lookup))
-    if not main:
+    current = _plain_crop_cell_url(row, entity_lookup)
+    stale = _plain_crop_cell_url(row, entity_lookup, allow_stale=True)
+    own_is_cell = bool(own and stale and _same_media_url(own, stale))
+    if own and not own_is_cell:
         return own
-    angle = derived_view_angle(entity)
-    if angle is None:
-        return own
-    crop = resolve_grid_for_angle(int(angle), str(main.get("generation_prompt_cn") or ""))
-    position = str(crop.get("position") or "")
-    source = str(main.get("image_url") or "").strip()
-    current = str(_quad_cell_urls(main, source).get(position) or "").strip()
     if current:
         return current
-    stale = _quad_cell_urls(main, "", allow_stale=True)
-    if own and any(_same_media_url(own, url) for url in stale.values()):
+    if own_is_cell:
         return ""
     return own
+
+
+def _prompt_entity_rows_for_shot(
+    shot: Any,
+    notes: Dict[str, Any],
+    entity_lookup: Dict[str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    texts = [
+        str(getattr(shot, "video_content", None) or "").strip(),
+        str((notes or {}).get("video_prompt_cn") or "").strip(),
+        str(getattr(shot, "prompt", None) or "").strip(),
+    ]
+    rows: List[Dict[str, Any]] = []
+    seen: set = set()
+    for text in texts:
+        if not text:
+            continue
+        for row in _matched_entity_rows(_extract_frontend_aligned_entity_raw_names(text), entity_lookup):
+            entity_id = row.get("entity_id")
+            key = f"id:{entity_id}" if entity_id is not None else f"name:{row.get('name')}"
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(row)
+    return rows
+
+
+def _replace_superseded_environment_ref(
+    url: str,
+    rows: List[Dict[str, Any]],
+    entity_lookup: Dict[str, Dict[str, Any]],
+) -> str:
+    """A stored four-grid crop is the previous version of a regenerated environment."""
+    for row in rows:
+        resolved = _resolve_shot_reference_image_url(row, entity_lookup)
+        if not resolved or _same_media_url(resolved, url):
+            continue
+        cell = _plain_crop_cell_url(row, entity_lookup, allow_stale=True)
+        if cell and _same_media_url(cell, url):
+            return resolved
+    return url
 
 
 def _omit_main_rows_covered_by_derivatives(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1230,13 +1313,18 @@ def _resolve_shot_video_panel_image_refs(
     video_manual = bool(notes.get("video_ref_image_urls_manual") or notes.get("video_ref_image_urls_user_edited"))
 
     if video_manual and isinstance(notes.get("video_ref_image_urls"), list):
-        # Manual list is the only source of truth. Re-attaching prompt entity
-        # images on reload duplicates the same entity when the stored URL differs.
-        refs = [
-            str(x).strip()
-            for x in (notes.get("video_ref_image_urls") or [])
-            if str(x).strip() and str(x).strip() not in deleted
-        ]
+        # Manual list stays. A stored four-grid crop is still swapped for the
+        # regenerated asset image, so the panel matches the asset library.
+        rows = _prompt_entity_rows_for_shot(shot, notes, entity_lookup)
+        refs = []
+        for raw in notes.get("video_ref_image_urls") or []:
+            url = str(raw).strip()
+            if not url or url in deleted:
+                continue
+            nxt = _replace_superseded_environment_ref(url, rows, entity_lookup)
+            if nxt != url and nxt in deleted:
+                nxt = url
+            refs.append(nxt)
         return _filter_image_media_ref_urls(refs)
 
     video_mode = _resolve_shot_video_mode(notes)
@@ -1291,11 +1379,16 @@ def _resolve_default_shot_image_gen_refs(
     user_edited = bool(notes.get(f"{storage_key}_user_edited"))
 
     if user_edited and isinstance(notes.get(storage_key), list):
-        refs = [
-            str(x).strip()
-            for x in (notes.get(storage_key) or [])
-            if str(x).strip() and str(x).strip() not in deleted
-        ]
+        rows = _prompt_entity_rows_for_shot(shot, notes, entity_lookup)
+        refs = []
+        for raw in notes.get(storage_key) or []:
+            url = str(raw).strip()
+            if not url or url in deleted:
+                continue
+            nxt = _replace_superseded_environment_ref(url, rows, entity_lookup)
+            if nxt != url and nxt in deleted:
+                nxt = url
+            refs.append(nxt)
     else:
         refs = _resolve_shot_video_panel_image_refs(shot, notes, entity_lookup)
 

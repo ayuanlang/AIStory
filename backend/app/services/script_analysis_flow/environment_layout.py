@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """Turn a locked opening into a Blender white-model script.
 
-A text model writes the script. Blender builds the masses and renders the
-four-grid sheet. This module does not call an image model and does not
-change the opening.
+The layout plate is read from the design opening. The white-model four-grid
+uses that same script and only changes the camera. A text model is the
+fallback when the opening has no meters that can be read. This module does
+not call an image model and does not change the opening.
 """
 from __future__ import annotations
 
@@ -22,15 +23,24 @@ Vec3 = Tuple[float, float, float]
 
 _METER = r"(-?\d+(?:\.\d+)?)"
 _ORIGIN_RE = re.compile(rf"距原点=北{_METER}米东{_METER}米")
-_ALONG_RE = re.compile(rf"占地=沿墙{_METER}米×高{_METER}米×厚{_METER}米")
-_PLAN_RE = re.compile(rf"占地={_METER}×{_METER}米")
+_ALONG_RE = re.compile(
+    rf"占地=沿墙(?:无限制|{_METER}米)×高(?:无限制|{_METER}米)×厚(?:无限制|{_METER}米)"
+)
+_WALL_BOX_RE = re.compile(rf"占地={_METER}×{_METER}×{_METER}米")
+_PLAN_RE = re.compile(rf"占地=(?:无限制|{_METER})×(?:无限制|{_METER})米")
 _RADIUS_RE = re.compile(rf"半径={_METER}米")
-_FLOOR_RE = re.compile(rf"尺度=南北{_METER}米×东西{_METER}米")
+_FLOOR_RE = re.compile(rf"尺度=南北(?:无限制|{_METER}米?)×东西(?:无限制|{_METER}米?)")
+_LANE_RE = re.compile(r"方向线=([^\｜\|。\n]+)")
+_LINE_AXIS_RE = re.compile(r"线平行=(X线|Y线)")
 _WALL_H_RE = re.compile(rf"墙高={_METER}米")
 _FOCAL_RE = re.compile(rf"焦段(?:选择)?=[^\d]*{_METER}")
 _SPAN_RE = re.compile(rf"场径=北{_METER}米｜东{_METER}米｜南{_METER}米｜西{_METER}米")
 _NAME_RE = re.compile(r"\[@([^\]]+)\]")
-_SHORT_NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z0-9_]{1,12})号=#")
+_SHORT_NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z0-9_]{1,16})(?:[｜\|]+)?号=#")
+_DOWN_NAME_RE = re.compile(r"下=([\u4e00-\u9fffA-Za-z0-9_]{1,16})")
+_SWING_RE = re.compile(r"开向=(升|外|里|滑)")
+_ARC_RE = re.compile(r"弧向=(外弧|内弧)")
+_GLAZE_RE = re.compile(r"透=(透|不透)")
 _REL_RE = re.compile(r"壁关系=([^｜\|。\n]+)")
 _AXIS_RE = re.compile(r"长边平行=(X线|Y线)")
 _WALL_SIDE_RE = re.compile(r"所属壁=([北东南西])")
@@ -38,6 +48,13 @@ _HEART_RE = re.compile(r"心点=正([北东南西])")
 _OPEN_RE = re.compile(r"开闭=(全开|半开|全关)")
 _HINGE_RE = re.compile(r"铰链端=([东西南北])端")
 _LIFT_RE = re.compile(rf"离平地={_METER}米")
+_FORM_RE = re.compile(r"形体=(屏|门|窗|墙|座|案|榻|柜|柱|灯|地|顶|坡|体)")
+_OUTLINE_FORM_RE = re.compile(r"外形=(座|案|榻|柜|柱|灯|屏|门|窗|墙|地|顶|坡|体)")
+_GAP_RE = re.compile(rf"外沿差={_METER}米?")
+_AT_DESK_RE = re.compile(r"在桌=([^\｜\|。\n]+)")
+_ORIGIN_NAME_RE = re.compile(r"原点主体=([^\｜\|。\n]+)")
+_SCREEN_FACE_RE = re.compile(r"屏面朝向=(北|东|南|西)")
+_PIECE_HEIGHT_RE = re.compile(rf"(?<!墙)(?<!门)(?<!净)高={_METER}米")
 _SUBJECT_HEAD_RE = re.compile(r"\[@([^\]]+)\]|(?<![@\[])([\u4e00-\u9fffA-Za-z0-9_]{1,24})号=#")
 _FACE_RE = re.compile(r"(椅面朝向|屏面朝向|(?<![室内面])朝向)=(朝上|无|北|东|南|西)")
 _FACE_AXIS = {
@@ -48,6 +65,11 @@ _FACE_AXIS = {
     "上": (0.0, 0.0, 1.0),
 }
 _FACE_WORDS = {"北": "北", "东": "东", "南": "南", "西": "西", "上": "上", "朝上": "上"}
+_SCREEN_HOST_RE = re.compile(r"控制台|操作台|整备台|操纵台|全息台")
+_DISPLAY_MARK_RE = re.compile(r"显示面|发光|屏|全息|光幕|巨幕|矩阵")
+_PLAIN_COUNTER_RE = re.compile(r"保险台|展台|供桌")
+_SEAT_NAME_RE = re.compile(r"椅|凳|沙发")
+_HOST_NAME_RE = re.compile(r"桌|案|台")
 
 _NEAR = 0.08
 _ATTACH = 220
@@ -80,6 +102,9 @@ class LayoutBox:
     extra: List[Tuple[Vec3, Vec3]] = field(default_factory=list)
     ramp: Optional[Tuple[float, float, float, float, float, float, float, float]] = None
     face: str = ""
+    swing: str = ""
+    arc: str = ""
+    glaze: str = ""
 
 
 def _nearest_index(pos: int, origins: Sequence[re.Match]) -> Optional[int]:
@@ -93,10 +118,51 @@ def _nearest_index(pos: int, origins: Sequence[re.Match]) -> Optional[int]:
     return best_i
 
 
+def _focal_mm(text: str) -> float:
+    found = _FOCAL_RE.search(text or "")
+    if found:
+        return min(85.0, max(18.0, float(found.group(1))))
+    if re.search(r"高挑=是", text or "") and re.search(
+        r"总裁办|高管办|高端办公|高端会议|豪宅|酒店", text or ""
+    ):
+        return 24.0
+    return 35.0
+
+
+def _form_in_sentence(text: str, origins: Sequence[re.Match], index: int) -> str:
+    """形体=跟写它的这一句。下一具距原点更近时，不把这一句的形体归走。"""
+    origin = origins[index]
+    back = origins[index - 1].end() if index else 0
+    period = text.rfind("。", back, origin.start())
+    if period >= 0:
+        back = period + 1
+    forward = origins[index + 1].start() if index + 1 < len(origins) else len(text)
+    period = text.find("。", origin.end(), forward + 1)
+    if period >= 0:
+        forward = period
+    found = _FORM_RE.search(text[back:forward])
+    return found.group(1) if found else ""
+
+
+def _outline_form(text: str, name: str) -> str:
+    if not name:
+        return ""
+    for item in re.finditer(re.escape(name), text):
+        window = text[item.end(): item.end() + 80]
+        stop = re.search(r"[。\n]|\[@", window)
+        if stop:
+            window = window[: stop.start()]
+        found = _OUTLINE_FORM_RE.search(window)
+        if found:
+            return found.group(1)
+    return ""
+
+
 def _name_before(text: str, pos: int) -> str:
     window = text[max(0, pos - 240):pos]
     found = [(item.end(), item.group(1).strip()) for item in _NAME_RE.finditer(window)]
     found.extend((item.end(), item.group(1).strip()) for item in _SHORT_NAME_RE.finditer(window))
+    found.extend((item.end(), item.group(1).strip()) for item in _DOWN_NAME_RE.finditer(window))
     if not found:
         return ""
     found.sort(key=lambda item: item[0])
@@ -117,6 +183,138 @@ def _attach(pattern: re.Pattern, text: str, origins: Sequence[re.Match]) -> List
     return slots
 
 
+def _origin_index_at(origins: Sequence[re.Match], pos: int) -> Optional[int]:
+    found = None
+    for index, origin in enumerate(origins):
+        if origin.start() <= pos:
+            found = index
+        else:
+            break
+    return found
+
+
+def _relation_for_origin(text: str, origins: Sequence[re.Match], index: int) -> str:
+    """壁关系跟写它的那一具。写在占地后面的，不归到下一具距原点上。"""
+    origin = origins[index]
+    sentence_end = text.find("。", origin.end())
+    next_origin = origins[index + 1].start() if index + 1 < len(origins) else len(text)
+    end = next_origin if sentence_end < 0 else min(next_origin, sentence_end)
+    found = list(_REL_RE.finditer(text, origin.end(), end))
+    if found:
+        return found[-1].group(1).strip()
+    prev = origins[index - 1].end() if index else 0
+    sentence = text.rfind("。", 0, origin.start())
+    back = max(prev, sentence + 1 if sentence >= 0 else 0)
+    found = list(_REL_RE.finditer(text, back, origin.start()))
+    if not found:
+        return ""
+    return found[-1].group(1).strip()
+
+
+def _screen_face_for_origin(text: str, origins: Sequence[re.Match], index: int) -> bool:
+    """屏面朝向 is the skill mark. The registered name is not."""
+    origin = origins[index]
+    sentence_end = text.find("。", origin.end())
+    next_origin = origins[index + 1].start() if index + 1 < len(origins) else len(text)
+    end = next_origin if sentence_end < 0 else min(next_origin, sentence_end)
+    if _SCREEN_FACE_RE.search(text, origin.end(), end):
+        return True
+    prev = origins[index - 1].end() if index else 0
+    sentence = text.rfind("。", 0, origin.start())
+    back = max(prev, sentence + 1 if sentence >= 0 else 0)
+    return _SCREEN_FACE_RE.search(text, back, origin.start()) is not None
+
+
+def _subject_clauses(opening: str) -> Dict[str, str]:
+    text = str(opening or "")
+    marks = list(_SUBJECT_HEAD_RE.finditer(text))
+    clauses: Dict[str, str] = {}
+    for index, mark in enumerate(marks):
+        name = (mark.group(1) or mark.group(2) or "").strip()
+        if not name:
+            continue
+        end = marks[index + 1].start() if index + 1 < len(marks) else len(text)
+        header = text.find("【", mark.end(), end)
+        if header >= 0:
+            end = header
+        clauses[name] = text[mark.end():end]
+    return clauses
+
+
+def _seat_axis(face: str, seat: LayoutBox, host: LayoutBox) -> Tuple[str, int]:
+    """The seat sits on the side opposite the way it faces."""
+    if face == "南":
+        return "north", 1
+    if face == "北":
+        return "north", -1
+    if face == "东":
+        return "east", -1
+    if face == "西":
+        return "east", 1
+    north = seat.cy - host.cy
+    east = seat.cx - host.cx
+    if abs(north) >= abs(east) and abs(north) > 1e-4:
+        return "north", 1 if north > 0 else -1
+    if abs(east) > 1e-4:
+        return "east", 1 if east > 0 else -1
+    return "", 0
+
+
+def _is_seat_box(name: str, form: str) -> bool:
+    return form == "座" or bool(_SEAT_NAME_RE.search(name))
+
+
+def _is_host_box(name: str, form: str) -> bool:
+    if _is_seat_box(name, form) and form != "案":
+        return False
+    return form == "案" or bool(_HOST_NAME_RE.search(name))
+
+
+def apply_seat_gaps(opening: str, boxes: List[LayoutBox]) -> None:
+    """Place a chair from 外沿差. The gap is the edge clearance, inside or outside the desk."""
+    clauses = _subject_clauses(opening)
+    if not clauses:
+        return
+    forms = {name: (found.group(1) if (found := _FORM_RE.search(clause)) else "") for name, clause in clauses.items()}
+    origin = _ORIGIN_NAME_RE.search(str(opening or ""))
+    origin_name = origin.group(1).strip() if origin else ""
+    by_name = {box.name: box for box in boxes}
+    desks = [box for box in boxes if _is_host_box(box.name, forms.get(box.name, ""))]
+    for seat in boxes:
+        if not _is_seat_box(seat.name, forms.get(seat.name, "")):
+            continue
+        clause = clauses.get(seat.name, "")
+        gap_m = _GAP_RE.search(clause)
+        if gap_m is None:
+            continue
+        gap = float(gap_m.group(1))
+        host = None
+        named = _AT_DESK_RE.search(clause)
+        if named:
+            host = by_name.get(named.group(1).strip())
+        if host is None or not _is_host_box(host.name, forms.get(host.name, "")):
+            host = min(desks, key=lambda desk: math.hypot(desk.cx - seat.cx, desk.cy - seat.cy), default=None)
+        if host is None or host is seat:
+            continue
+        face = seat.face or facing_token(clause)
+        axis, sign = _seat_axis(face, seat, host)
+        if not axis:
+            continue
+        half_host = (host.sy if axis == "north" else host.sx) / 2
+        half_seat = (seat.sy if axis == "north" else seat.sx) / 2
+        offset = half_host + gap + half_seat
+        if seat.name == origin_name:
+            if axis == "north":
+                host.cy = seat.cy - sign * offset
+            else:
+                host.cx = seat.cx - sign * offset
+            continue
+        if axis == "north":
+            seat.cy = host.cy + sign * offset
+        else:
+            seat.cx = host.cx + sign * offset
+
+
 def _axis(rel: str, side: str, heart: str, north: float, east: float) -> str:
     token = side or heart
     if token in {"北", "南"}:
@@ -132,13 +330,23 @@ def _normalize_face(value: Any) -> str:
     return _FACE_WORDS.get(str(value or "").strip(), "")
 
 
-def facing_token(clause: str) -> str:
+def _display_subject(name: str, clause: str) -> bool:
+    """A screen facing mark is a second body only when this subject is already a display."""
+    body = re.sub(r"屏面朝向=(?:朝上|无|北|东|南|西)", "", clause or "")
+    if _PLAIN_COUNTER_RE.search(name) and not _DISPLAY_MARK_RE.search(name + body):
+        return False
+    return bool(_DISPLAY_MARK_RE.search(name) or _DISPLAY_MARK_RE.search(body) or _SCREEN_HOST_RE.search(name))
+
+
+def facing_token(clause: str, name: str = "") -> str:
     """Compass facing wins. 朝上 is the mark only when nothing points sideways. 朝向=无 has none."""
     found: Dict[str, str] = {}
     for key, value in _FACE_RE.findall(str(clause or "")):
         found[key] = value
     if found.get("朝向") == "无":
         return ""
+    if found.get("朝向") == "朝上" and not _display_subject(name, clause):
+        return "上"
     for key in ("朝向", "椅面朝向", "屏面朝向"):
         token = _normalize_face(found.get(key))
         if token in {"北", "东", "南", "西"}:
@@ -162,7 +370,7 @@ def facing_by_name(opening: str) -> Dict[str, str]:
         header = text.find("【", mark.end(), end)
         if header >= 0:
             end = header
-        face = facing_token(text[mark.end():end])
+        face = facing_token(text[mark.end():end], name)
         if face:
             found[name] = face
         else:
@@ -170,12 +378,11 @@ def facing_by_name(opening: str) -> Dict[str, str]:
     return found
 
 
-def _furniture_height(name: str) -> float:
-    if "凳" in name and "椅" not in name:
-        return 0.45
-    if any(token in name for token in ("椅", "沙发")):
+def _height_for_form(form: str) -> float:
+    """Height when the opening wrote 形体= and left out 高=. The name is not a type."""
+    if form == "座":
         return 0.9
-    if "床" in name or "榻" in name:
+    if form == "榻":
         return 0.55
     return 0.75
 
@@ -223,61 +430,194 @@ def _swing_lines(box_cx: float, box_cy: float, sx: float, sy: float, sz: float, 
     ]
 
 
+def _opening_side(box: LayoutBox) -> str:
+    if box.sy < box.sx and box.cy > 0.2:
+        return "north"
+    if box.sy < box.sx and box.cy < -0.2:
+        return "south"
+    if box.sx < box.sy and box.cx > 0.2:
+        return "east"
+    if box.sx < box.sy and box.cx < -0.2:
+        return "west"
+    return ""
+
+
+def close_short_windows(opening: str, boxes: List[LayoutBox], spans: Sequence[float], wall_h: float) -> None:
+    """A window shorter than its wall is a hole. The wall skin is still a row."""
+    if _SPAN_RE.search(str(opening or "")) is None and not any(box.kind == "floor" for box in boxes):
+        return
+    floor = next((box for box in boxes if box.kind == "floor"), None)
+    north_south = floor.sy if floor is not None else float(spans[0]) + float(spans[2])
+    east_west = floor.sx if floor is not None else float(spans[1]) + float(spans[3])
+    walls = [box for box in boxes if box.kind == "wall"]
+    thick = min((min(box.sx, box.sy) for box in walls), default=0.24)
+    side_span = {"north": float(spans[0]), "east": float(spans[1]), "south": float(spans[2]), "west": float(spans[3])}
+    side_len = {"north": east_west, "south": east_west, "east": north_south, "west": north_south}
+    center_east = floor.cx if floor is not None else 0.0
+    center_north = floor.cy if floor is not None else 0.0
+    for window in list(boxes):
+        if window.kind != "window":
+            continue
+        side = _opening_side(window)
+        if not side:
+            continue
+        full = side_len[side]
+        length = window.sx if side in {"north", "south"} else window.sy
+        if full >= 20 or full <= 0 or length + 0.2 >= full:
+            continue
+        if any(box.kind == "wall" and _opening_side(box) == side for box in boxes):
+            continue
+        name = window.name + "所在墙"
+        if any(box.name == name for box in boxes):
+            continue
+        span = side_span[side]
+        if side == "north":
+            cx, cy, sx, sy = center_east, span, full, thick
+        elif side == "south":
+            cx, cy, sx, sy = center_east, -span, full, thick
+        elif side == "east":
+            cx, cy, sx, sy = span, center_north, thick, full
+        else:
+            cx, cy, sx, sy = -span, center_north, thick, full
+        boxes.append(LayoutBox(name, "wall", cx, cy, wall_h / 2, sx, sy, wall_h))
+
+
+def _meter_or_open(match: re.Match, index: int) -> float:
+    raw = match.group(index)
+    return _UNLIMITED_AXIS if raw in (None, "") else float(raw)
+
+
+def _fold_ground(boxes: List[LayoutBox]) -> None:
+    """A path written as both 尺度 and 占地 is one floor. The second row is not another slab."""
+    floors = [box for box in boxes if box.kind == "floor"]
+    drop: List[LayoutBox] = []
+    for box in boxes:
+        if box.kind != "furniture":
+            continue
+        floor = next(
+            (
+                item
+                for item in floors
+                if item.name == box.name and math.hypot(item.cx - box.cx, item.cy - box.cy) < 0.5
+            ),
+            None,
+        )
+        if floor is None:
+            continue
+        if box.sz > floor.sz:
+            floor.sz = box.sz
+            floor.cz = box.sz / 2
+        drop.append(box)
+    for box in drop:
+        boxes.remove(box)
+
+
+def _lane_mark(text: str, origins: Sequence[re.Match], boxes: List[LayoutBox]) -> None:
+    """方向线 stays on the ground. One thin mark, the long axis follows 线平行."""
+    for index, origin in enumerate(origins):
+        clause_end = text.find("。", origin.end())
+        stop = len(text) if clause_end < 0 else clause_end
+        clause = text[max(0, origin.start() - 240):stop]
+        lane = _LANE_RE.search(clause)
+        axis = _LINE_AXIS_RE.search(clause)
+        if lane is None or axis is None:
+            continue
+        name = _name_before(text, origin.start())
+        floor = next((box for box in boxes if box.kind == "floor" and box.name == name), None)
+        if floor is None:
+            continue
+        label = lane.group(1).strip() or "引导线"
+        if any(box.name == label for box in boxes):
+            continue
+        lift = floor.cz + floor.sz / 2
+        if axis.group(1) == "Y线":
+            sx, sy = 0.12, floor.sy
+        else:
+            sx, sy = floor.sx, 0.12
+        boxes.append(LayoutBox(label, "furniture", floor.cx, floor.cy, lift + 0.01, sx, sy, 0.02))
+        break
+
+
 def parse_layout_boxes(opening: str) -> Tuple[List[LayoutBox], dict]:
     text = str(opening or "")
     origins = list(_ORIGIN_RE.finditer(text))
     if not origins:
         raise LayoutError("开篇里没有距原点，画不出布局。")
     along = _attach(_ALONG_RE, text, origins)
+    wall_box = _attach(_WALL_BOX_RE, text, origins)
     plan = _attach(_PLAN_RE, text, origins)
     radius = _attach(_RADIUS_RE, text, origins)
     floor = _attach(_FLOOR_RE, text, origins)
-    rels = _attach(_REL_RE, text, origins)
     axes = _attach(_AXIS_RE, text, origins)
     sides = _attach(_WALL_SIDE_RE, text, origins)
     hearts = _attach(_HEART_RE, text, origins)
     openings = _attach(_OPEN_RE, text, origins)
     hinges = _attach(_HINGE_RE, text, origins)
     lifts = _attach(_LIFT_RE, text, origins)
+    forms = _attach(_FORM_RE, text, origins)
+    heights = _attach(_PIECE_HEIGHT_RE, text, origins)
     face_of = facing_by_name(text)
     wall_m = _WALL_H_RE.search(text)
     wall_h = float(wall_m.group(1)) if wall_m else 2.9
-    focal_m = _FOCAL_RE.search(text)
-    focal = float(focal_m.group(1)) if focal_m else 35.0
-    focal = min(85.0, max(18.0, focal))
+    focal = _focal_mm(text)
 
     boxes: List[LayoutBox] = []
     for index, origin in enumerate(origins):
         north = float(origin.group(1))
         east = float(origin.group(2))
         name = _name_before(text, origin.start()) or f"件{index + 1}"
-        rel = rels[index].group(1).strip() if rels[index] else ""
+        rel = _relation_for_origin(text, origins, index)
         side = sides[index].group(1).strip() if sides[index] else ""
         heart = hearts[index].group(1).strip() if hearts[index] else ""
         axis = _axis(rel, side, heart, north, east)
         opening_state = openings[index].group(1).strip() if openings[index] else ""
         hinge = hinges[index].group(1).strip() if hinges[index] else ""
         lift = float(lifts[index].group(1)) if lifts[index] else None
+        form = _form_in_sentence(text, origins, index) or (
+            forms[index].group(1) if forms[index] else _outline_form(text, name)
+        )
+        screen_face = _screen_face_for_origin(text, origins, index)
 
         kind = ""
         sx = sy = sz = 0.0
         cz = 0.0
         extra: List[Tuple[Vec3, Vec3]] = []
         if along[index] is not None:
-            length, height, thick = (float(along[index].group(i)) for i in (1, 2, 3))
+            length, height, thick = (_meter_or_open(along[index], i) for i in (1, 2, 3))
             if axis == "x":
                 sx, sy = length, thick
             else:
                 sx, sy = thick, length
             sz = height
-            if rel == "窗洞":
-                bottom = max(0.3, (wall_h - height) * 0.45)
+            if lift is not None:
+                cz = lift + height / 2
+            elif rel == "窗洞":
+                bottom = 0.0 if height + 0.05 >= wall_h else max(0.0, (wall_h - height) / 2)
+                cz = bottom + height / 2
+            elif form == "屏" and rel in {"贴墙", "悬挂", "齐平", "嵌入"}:
+                bottom = max(0.0, (wall_h - height) / 2)
                 cz = bottom + height / 2
             else:
                 cz = height / 2
-            kind = "door" if rel == "门洞" else "window" if rel == "窗洞" else "wall"
+            if rel == "门洞":
+                kind = "door"
+            elif rel == "窗洞":
+                kind = "window"
+            elif rel != "墙皮" and (form == "屏" or screen_face):
+                kind = "screen"
+            else:
+                kind = "wall"
+        elif wall_box[index] is not None and rel == "墙皮":
+            length, height, thick = (float(wall_box[index].group(i)) for i in (1, 2, 3))
+            if axis == "x":
+                sx, sy = length, thick
+            else:
+                sx, sy = thick, length
+            sz = height
+            cz = height / 2
+            kind = "wall"
         elif plan[index] is not None and rel == "墙皮":
-            long_m, thick = float(plan[index].group(1)), float(plan[index].group(2))
+            long_m, thick = _meter_or_open(plan[index], 1), _meter_or_open(plan[index], 2)
             if axis == "x":
                 sx, sy = long_m, thick
             else:
@@ -292,17 +632,22 @@ def parse_layout_boxes(opening: str) -> Tuple[List[LayoutBox], dict]:
             cz = lift if lift is not None else max(0.2, wall_h - 0.4)
             kind = "lamp"
         elif plan[index] is not None:
-            long_m, short_m = float(plan[index].group(1)), float(plan[index].group(2))
+            long_m, short_m = _meter_or_open(plan[index], 1), _meter_or_open(plan[index], 2)
             parallel = axes[index].group(1).strip() if axes[index] else ""
             if parallel == "Y线":
                 sy, sx = long_m, short_m
             else:
                 sx, sy = long_m, short_m
-            sz = _furniture_height(name)
+            sz = float(heights[index].group(1)) if heights[index] else _height_for_form(form)
             cz = sz / 2
             kind = "furniture"
+        elif floor[index] is not None and form == "顶":
+            sy, sx = _meter_or_open(floor[index], 1), _meter_or_open(floor[index], 2)
+            sz = float(heights[index].group(1)) if heights[index] else 0.10
+            cz = wall_h + sz / 2
+            kind = "ceiling"
         elif floor[index] is not None and "天花" not in name and "梁" not in name:
-            sy, sx = float(floor[index].group(1)), float(floor[index].group(2))
+            sy, sx = _meter_or_open(floor[index], 1), _meter_or_open(floor[index], 2)
             sz = 0.04
             cz = 0.02
             kind = "floor"
@@ -311,8 +656,36 @@ def parse_layout_boxes(opening: str) -> Tuple[List[LayoutBox], dict]:
             continue
         if kind == "door":
             extra = _swing_lines(east, north, sx, sy, sz, hinge, opening_state)
-        boxes.append(LayoutBox(name, kind, east, north, cz, sx, sy, sz, extra, face=face_of.get(name, "")))
+        clause_end = text.find("。", origin.end())
+        next_origin = origins[index + 1].start() if index + 1 < len(origins) else len(text)
+        clause_stop = next_origin if clause_end < 0 else min(next_origin, clause_end)
+        prev_origin = origins[index - 1].end() if index else 0
+        sentence = text.rfind("。", 0, origin.start())
+        clause_back = max(prev_origin, sentence + 1 if sentence >= 0 else 0)
+        clause = text[clause_back:clause_stop]
+        swing_m = _SWING_RE.search(clause)
+        arc_m = _ARC_RE.search(clause)
+        glaze_m = _GLAZE_RE.search(clause)
+        boxes.append(
+            LayoutBox(
+                name,
+                kind,
+                east,
+                north,
+                cz,
+                sx,
+                sy,
+                sz,
+                extra,
+                face=face_of.get(name, ""),
+                swing=swing_m.group(1) if swing_m else "",
+                arc=arc_m.group(1) if arc_m else "",
+                glaze=glaze_m.group(1) if glaze_m else "",
+            )
+        )
 
+    _fold_ground(boxes)
+    _lane_mark(text, origins, boxes)
     if not boxes:
         raise LayoutError("开篇里没有可投影的米，画不出布局。")
     span_m = _SPAN_RE.search(text)
@@ -340,6 +713,8 @@ def parse_layout_boxes(opening: str) -> Tuple[List[LayoutBox], dict]:
         west_span = _span("west", 3.5)
         spans = (north_span, east_span, south_span, west_span)
     meta = {"spans": spans, "focal": focal, "wall_h": wall_h}
+    close_short_windows(text, boxes, spans, wall_h)
+    apply_seat_gaps(text, boxes)
     return boxes, meta
 
 
@@ -790,6 +1165,7 @@ def _raster_triangle(
     triangle: Sequence[Tuple[float, float, float]],
     rgb: Tuple[int, int, int],
     bounds: Tuple[int, int, int, int],
+    cover: bool = True,
 ) -> None:
     xs = np.array([triangle[0][0], triangle[1][0], triangle[2][0]], dtype=np.float64)
     ys = np.array([triangle[0][1], triangle[1][1], triangle[2][1]], dtype=np.float64)
@@ -815,8 +1191,13 @@ def _raster_triangle(
     hit = (w0 >= 0) & (w1 >= 0) & (w2 >= 0) & (depth < view) & (depth > _NEAR)
     if not np.any(hit):
         return
-    view[hit] = depth[hit]
-    color[min_y:max_y + 1, min_x:max_x + 1][hit] = rgb
+    if cover:
+        view[hit] = depth[hit]
+        color[min_y:max_y + 1, min_x:max_x + 1][hit] = rgb
+        return
+    base = color[min_y:max_y + 1, min_x:max_x + 1][hit].astype(np.float32)
+    tint = np.array(rgb, dtype=np.float32)
+    color[min_y:max_y + 1, min_x:max_x + 1][hit] = np.clip(base * 0.5 + tint * 0.5, 0, 255).astype(np.uint8)
 
 
 def _facing_placement(box: LayoutBox) -> Optional[Tuple[Vec3, Vec3, float, float]]:
@@ -891,6 +1272,11 @@ def render_layout_sheet(boxes: Sequence[LayoutBox], meta: Dict[str, Any]) -> Tup
     depth_buf = np.full((_SHEET[1], _SHEET[0]), 1e9, dtype=np.float32)
     cameras = _cameras(meta["spans"], float(meta["wall_h"]), boxes)
     solids = [(box, _clay_faces(box) + _facing_mark(box)) for box in boxes]
+    def _glass_box(box: LayoutBox) -> bool:
+        return box.glaze == "透" or (box.kind == "screen" and "全息" in box.name)
+
+    opaque = [item for item in solids if not _glass_box(item[0])]
+    glass = [item for item in solids if _glass_box(item[0])]
     strokes: List[Tuple[Tuple[int, int, int, int], Tuple[float, float], Tuple[float, float]]] = []
     for (_label, camera, forward), (_name, col, row) in zip(cameras, _VIEWS):
         light = _view_light(forward)
@@ -898,7 +1284,8 @@ def render_layout_sheet(boxes: Sequence[LayoutBox], meta: Dict[str, Any]) -> Tup
         bounds = (ox, oy, ox + _CELL[0], oy + _CELL[1])
         origin = (ox + _CELL[0] / 2, oy + _CELL[1] / 2)
         ahead = _norm(forward)
-        for box, faces in solids:
+        for cover, batch in ((True, opaque), (False, glass)):
+          for box, faces in batch:
             for quad, normal, kind in faces:
                 mid = (
                     sum(point[0] for point in quad) / len(quad),
@@ -920,8 +1307,10 @@ def render_layout_sheet(boxes: Sequence[LayoutBox], meta: Dict[str, Any]) -> Tup
                 if len(projected) < 3:
                     continue
                 rgb = _shade(normal, light, kind, box.kind if kind == "clay" else "void")
+                if not cover:
+                    rgb = tuple(min(255, int(channel * 0.35 + glow)) for channel, glow in zip(rgb, (150, 205, 230)))
                 for index in range(1, len(projected) - 1):
-                    _raster_triangle(color, depth_buf, (projected[0], projected[index], projected[index + 1]), rgb, bounds)
+                    _raster_triangle(color, depth_buf, (projected[0], projected[index], projected[index + 1]), rgb, bounds, cover)
                 count = len(projected)
                 for index in range(count):
                     strokes.append((bounds, (projected[index][0], projected[index][1]), (projected[(index + 1) % count][0], projected[(index + 1) % count][1])))
@@ -993,25 +1382,29 @@ def supplement_layout_boxes(opening: str, boxes: Sequence[LayoutBox], meta: Dict
 _UNLIMITED_AXIS = 24.0
 
 _LAYOUT_SYSTEM = """你写白模脚本。只输出脚本。不要复述开篇，不要 Markdown，不要解释。
+脚本只写几何。同一份 mass 由程序渲两张：给人看的白粘土，和给上色用的明暗轮廓。你不写相机、灯光、材质、颜色、深度、渲染，也不写 bpy。
+椅、凳、沙发各写一行，不并进桌子。没有附上的角色不写 person。
 禁止输出 JSON。禁止写 wall_h、boxes、focal_mm、span_north。第一个字符是 F。
 第一行只写 FOCAL_MM = 数字。每个 mass() 单独占一行。FOCAL_MM 和 mass 不能写在同一行。
 不要 import，不要建相机，不要渲染，不要写 bpy。
 east 东为正，north 北为正，高度向上。east 和 north 是这一具的中心。
 along_east 是东西向全长，along_north 是南北向全长，单位米。height 是竖直高度。bottom 是底面离地。
-有距原点、并且高、厚、沿墙长里至少有一个写成米的具，必须各写一行。壁关系=墙皮和壁关系=门洞即使距原点相同，也各写一行。写了门不能代替这面墙皮。
-某一轴写成无限制时，不要把这一具整行删掉。无限制的那一轴写 24，只给白模盒子用。写成米的轴照抄，不改。
+有距原点、并且高、厚、沿墙长里至少有一个写成米的具，必须各写一行。壁关系=墙皮和壁关系=门洞即使距原点相同，也各写一行。写了门不能代替这面墙皮。写了窗也不能代替这面墙皮。窗的沿墙长短于这一壁，这一壁另写一行墙皮，沿墙长等于这一壁，高用墙高。全景、落地、幕墙这三个词不算这面墙已经盖满。
+某一轴写成无限制时，不要把这一具整行删掉。无限制的那一轴写 24，只给白模盒子用。写成米的轴照抄，不改。门和窗不写 24。开篇没写无限制的轴，不要填 24。门、窗没有沿墙宽、高、厚的米，不写这一行。
 北墙或南墙：沿墙长写入 along_east，厚写入 along_north。东墙或西墙：沿墙长写入 along_north，厚写入 along_east。height 用这一具自己的高，墙皮用墙高，门用门高。bottom=0。
-地面 kind="floor"，height=0.04，bottom=0。两轴都是无限制时 along_east=24，along_north=24。墙皮 kind="wall"。门 kind="door"，窗 kind="window"，并写 state="全关"、"半开"或"全开"，只抄开篇的开闭。
-这一具写了朝向、椅面朝向或屏面朝向，并且不是无，这一行加 face。朝向或椅面朝向是北、东、南、西，face 写这一向。屏面朝向是这四向、而朝向不是这四向，face 写屏面这一向。只有朝上，face="上"。朝向=无，或没写朝向，不加 face。室内面朝向不加 face。
-全息屏、立式全息终端、中继屏、固定显示屏、巨幕、矩阵屏、壁挂屏、光幕，以及注册名里有屏、全息、光幕、巨幕的具，kind="screen"。没有米也要写。屏面朝向是北或南，along_north 写厚，along_east 写宽。屏面朝向是东或西，along_east 写厚，along_north 写宽。厚没有写成米就写 0.06。宽和高没有写成米：贴墙的宽 1.6、高 0.9，bottom 离开地面；立在中部的宽 1.2、高 1.6、bottom=0。face 写屏面朝向。
-台、桌、案写了朝向=朝上，又写了屏面朝向：台身 kind="furniture"，face="上"。另起一行 kind="screen"，名字是注册名加屏面，薄板立在台身朝向屏面朝向的那一侧、底在台面上。屏面朝向是北，板心在台身北侧外沿，along_north 是厚。东、南、西照此。face 写屏面朝向。没有米的台身写 along_east=0.9，along_north=0.9，height=0.75。
-天空、远景不写。高、厚、沿墙长都没有米的具不写，屏和有屏面朝向的台除外。
-纹样、颜色、材质不写进脚本。不要加开篇没有的具。
+地面 kind="floor"，height=0.04，bottom=0。同一注册名既写了尺度又写了占地，只留这一行 floor，高=有米就用那个高，不另起家具，名字不加 1。中=、上=不是注册名。两轴都是无限制时 along_east=24，along_north=24。地面的注册名用开篇这一片地自己的名字，`下=名｜号=#` 也是这片地，不写成椅、凳、桌、案、台，不借原点主体。地面 shape="地"。这一行写了方向线，另起一行贴在地面顶上：宽 0.12，高 0.02，长轴跟线平行。线平行=Y线则 along_north 跟地面、along_east=0.12。墙皮 kind="wall"。高写了无限制的，height 用 24，只给盒子，不把楼顶收进画面。门 kind="door"，窗 kind="window"，并写 state="全关"、"半开"或"全开"，只抄开篇的开闭。开向=升|外|里|滑写 swing。弧向=外弧|内弧写 arc。透=透|不透写 glaze。白模按这三键画：升的全关门是实板，外弧且透的窗是向外鼓的透板。
+这一具写了朝向、椅面朝向或屏面朝向，并且不是无，这一行加 face。朝向或椅面朝向是北、东、南、西，face 写这一向。屏面朝向是这四向、而朝向不是这四向，face 写屏面这一向。只有朝上，face="上"。朝向=无，或没写朝向，不加 face。室内面朝向不加 face。每一行的 shape 只抄开篇这一行的形体=。座写 shape="座"，案写 shape="案"，榻写 shape="榻"，柜写 shape="柜"，柱写 shape="柱"，灯写 shape="灯"，屏写 shape="屏"，门写 shape="门"，窗写 shape="窗"，墙写 shape="墙"，地写 shape="地"，顶写 shape="顶"。没写形体就不写 shape，不按注册名里的字选。face 是东、南、西、北时，白模和布局板在这一面留一条深色朝向。face 是上时不另立朝向杆。
+形体=屏并且壁关系不是窗洞，或这一具自己是屏、写了屏面朝向，kind="screen"。壁关系=窗洞的落地玻璃、幕墙 kind="window"，不写成 screen。桌、案、台只写了屏面朝向，注册名没有屏、全息、显示、光幕，正文也没有显示面、发光字面板，不写成 screen，也不另起屏面。不按注册名里的字选。屏没有米也要写。屏面朝向是北或南，along_north 写厚，along_east 写宽。屏面朝向是东或西，along_east 写厚，along_north 写宽。厚没有写成米就写 0.06。宽和高没有写成米：贴墙的宽 1.6、高 0.9，bottom 离开地面；立在中部的宽 1.2、高 1.6、bottom=0。face 写屏面朝向。
+墙皮、地面、天花、门、窗不写成 screen。同一注册名只写一行。旁边另一具有屏面朝向，不把墙皮的名字再写一行 kind="screen"，也不把墙的沿墙长和高写成立在房间中部的一块屏。屏只用屏自己的注册名。
+台、桌、案写了朝向=朝上，又写了屏面朝向，并且注册名有屏、全息、显示、光幕，或是控制台、操作台、整备台、操纵台、全息台，或正文写了显示面、发光字面板：台身 kind="furniture"，face="上"。另起一行 kind="screen"，名字是注册名加屏面，薄板立在台身朝向屏面朝向的那一侧、底在台面上。没有这些词，屏面朝向不另造一块板，也不套 1.2、1.6、0.42。注册名有全息，或场所是总裁办、高管办、高端办公室的桌、案写了屏面朝向：台上写立体，沿屏面朝向有深，底在台面，透，名字带全息，不叫屏面，不写 0.04 的板。操纵台、控制台、驾驶舱没有写全息，仍是薄屏。壁上已经有名字的宽屏仍是薄屏。保险台、展台、供桌没有这些，不另起屏面。屏面朝向是北，板心在台身北侧外沿，along_north 是厚。东、南、西照此。face 写屏面朝向。没有米的显示台身写 along_east=0.9，along_north=0.9，height=0.75。
+天空、远景不写。高、厚、沿墙长都没有米的具不写，已经是屏的具和注册名已是显示面的台除外。
+纹样、颜色、材质不写进脚本。不要加开篇没有的中部具。短于这一壁的窗不能当成墙皮；这一壁没有墙皮时，补这一行墙，沿墙长等于这一壁。
 另附了角色或道具时，人 kind="person"，道具 kind="prop"，每人、每件各写一行。东、北、底、沿东、沿北、高照附上的数，不改。没有附上的角色和道具，不自己加。
-家具占地三个数时，最后一个是 height。只有长×宽时也要写：台、桌、案 height=0.75，床、榻 height=0.55，椅 height=0.9，凳 height=0.45。写了离平地，bottom 就等于那个米。灯 kind="lamp"。桌、椅、凳、床、台 kind="furniture"。
+家具占地三个数时，最后一个是 height。写了高=就用那个米。没写高=时，形体=座写 0.9，形体=榻写 0.55，其余写 0.75。不按注册名里的字选。写了离平地，bottom 就等于那个米，不再改成 0。窗没有离平地、高等于墙高，或落地玻璃、幕墙，bottom=0。窗没有离平地、高矮于墙，bottom 写（墙高−高）/2，不写 0.3。贴墙的形体=屏没有离平地时，同样写（墙高−高）/2。椅、凳、沙发对桌、案、台写了外沿差，中心放在宿主外沿之外：宿主的一半加外沿差再加座的一半。外沿差和距原点对不上就改距原点，椅心在桌里或在桌外都改。不靠有没有写形体=。座是原点主体时不挪座，把桌拉开。拉开之后外沿差和距原点是同一对数。灯 kind="lamp"。形体=案、座、榻 kind="furniture"。
 上=写了高度米数的帐顶、穹顶、天花、顶棚、梁架写成 kind="ceiling"，bottom 等于这个高度，height=0.08，along_east 和 along_north 抄地面。高度=无限制的不上这一行。
 楼梯写低端和高端：kind="ramp"，再写 low_east、low_north、high_east、high_north、low_z、high_z。
-四宫格不由你摆。焦段从开篇的毫米数抄进 FOCAL_MM，没有就写 35。
+布局板是这一间的正交 45° 轴测，顶视线框体量蓝图：只画每具体量的边，浅线在蓝底上。从主位座这一侧转 45° 看。镜头这一侧的墙不进画面，贴在这一侧墙上的窗和屏一起不进，门留着。两端敞、两侧是楼时，两座侧壁都留。墙收到门顶以上一小段。没有门、墙自身高于 6 米时只取地面以上 6 米，不收到 2.2。不画天花和屋顶。椅、门和入画的墙整具留在画面内，四边不切出半截。地面能贴边；贴边会切到这些具时放大正交范围，收到它们的外沿。按 shape 画形体。face 是东、南、西、北时在这一面留深色朝向。这一张不画人、不画独立道具、不画相机。物理建置以后只在这一张上加角色、道具和相机。
+四宫格不由你摆。焦段从开篇的毫米数抄进 FOCAL_MM。没有毫米数时，高挑=是并且场所是总裁办、高管办、高端办公室、高端会议室、豪宅或酒店，写 24，其余写 35。贴墙的屏背面贴所在墙的室内面，中心向室内进入自己厚的一半，不和墙心写成同一个米。地面的名字和天花相同，地面改用下=这一片地的名字。
 FOCAL_MM = 35
 mass("注册名", "wall", east=0, north=0, along_east=24, along_north=2, height=12, bottom=0)
 mass("注册名", "door", east=0, north=0, along_east=4, along_north=2, height=6, bottom=0, state="全开")
@@ -1020,12 +1413,11 @@ mass("注册名", "screen", east=0, north=0, along_east=1.6, along_north=0.06, h
 
 
 _FOOTPRINT_RE = re.compile(
-    r"占地=沿墙(?:无限制|(-?\d+(?:\.\d+)?)米)×高(-?\d+(?:\.\d+)?)米×厚(-?\d+(?:\.\d+)?)米"
+    r"占地=沿墙(?:无限制|(-?\d+(?:\.\d+)?)米)×高(?:无限制|(-?\d+(?:\.\d+)?)米)×厚(?:无限制|(-?\d+(?:\.\d+)?)米)"
 )
 _GROUND_SPAN_RE = re.compile(
     r"尺度=南北(?:无限制|(-?\d+(?:\.\d+)?)米)×东西(?:无限制|(-?\d+(?:\.\d+)?)米)"
 )
-_RELATION_RE = re.compile(r"壁关系=(墙皮|门洞|窗洞)")
 
 
 def _script_lines(text: str) -> List[str]:
@@ -1053,20 +1445,19 @@ def _clause_name(text: str, pos: int) -> str:
 
 def _required_from_opening(opening: str) -> List[Dict[str, Any]]:
     text = str(opening or "")
+    origins = list(_ORIGIN_RE.finditer(text))
     required: List[Dict[str, Any]] = []
     for item in _FOOTPRINT_RE.finditer(text):
-        window = text[max(0, item.start() - 500):item.start()]
-        origins = list(_ORIGIN_RE.finditer(window))
-        if not origins:
+        owner = _origin_index_at(origins, item.start())
+        if owner is None:
             continue
-        north = float(origins[-1].group(1))
-        east = float(origins[-1].group(2))
-        relations = list(_RELATION_RE.finditer(window))
-        relation = relations[-1].group(1) if relations else "墙皮"
+        north = float(origins[owner].group(1))
+        east = float(origins[owner].group(2))
+        relation = _relation_for_origin(text, origins, owner) or "墙皮"
         kind = {"门洞": "door", "窗洞": "window"}.get(relation, "wall")
         length = _UNLIMITED_AXIS if item.group(1) is None else float(item.group(1))
-        height = float(item.group(2))
-        thick = float(item.group(3))
+        height = _UNLIMITED_AXIS if item.group(2) is None else float(item.group(2))
+        thick = _UNLIMITED_AXIS if item.group(3) is None else float(item.group(3))
         name = _clause_name(text, item.start()) or relation
         required.append({
             "name": name,
@@ -1842,6 +2233,11 @@ _MASS_KEYS = {
     "low_z",
     "high_z",
     "face",
+    "shape",
+    "pose",
+    "swing",
+    "arc",
+    "glaze",
 }
 
 
@@ -1901,8 +2297,169 @@ def script_from_boxes(boxes: Sequence[LayoutBox], focal: float = 35) -> str:
             )
         if box.face:
             parts.append("face=" + json.dumps(box.face, ensure_ascii=False))
+        if box.swing:
+            parts.append("swing=" + json.dumps(box.swing, ensure_ascii=False))
+        if box.arc:
+            parts.append("arc=" + json.dumps(box.arc, ensure_ascii=False))
+        if box.glaze:
+            parts.append("glaze=" + json.dumps(box.glaze, ensure_ascii=False))
         lines.append("mass(" + ", ".join(parts) + ")")
     return "\n".join(lines)
+
+
+def _open_state_for(opening: str, name: str) -> str:
+    text = str(opening or "")
+    found = ""
+    start = 0
+    while name and start < len(text):
+        pos = text.find(name, start)
+        if pos < 0:
+            break
+        marked = _OPEN_RE.search(text[pos:pos + 240])
+        if marked:
+            found = marked.group(1)
+        start = pos + len(name)
+    return found
+
+
+def _apply_open_state(script: str, opening: str) -> str:
+    """Copy 开闭 onto each door and window. Swing lines read this state."""
+    lines: List[str] = []
+    for raw in str(script or "").splitlines():
+        found = _MASS_CALL.match(raw.strip())
+        if found is None or "state=" in raw:
+            lines.append(raw)
+            continue
+        if _unquote(found.group("kind")) not in {"door", "window"}:
+            lines.append(raw)
+            continue
+        state = _open_state_for(opening, _unquote(found.group("name")))
+        stripped = raw.strip()
+        if not state or not stripped.endswith(")"):
+            lines.append(raw)
+            continue
+        lines.append(stripped[:-1] + ", state=" + json.dumps(state, ensure_ascii=False) + ")")
+    return "\n".join(lines)
+
+
+_STATED_FORM_RE = re.compile(r"形体=(屏|门|窗|墙|座|案|榻|柜|柱|灯|地|顶|坡|体)")
+
+
+def apply_stated_forms(script: str, opening: str) -> str:
+    """Copy 形体= the design already wrote. Do not choose a form the line did not name."""
+    from app.services.script_analysis_flow.environment_layout_job import apply_returned_forms
+
+    text = str(opening or "")
+    marks = list(_SUBJECT_HEAD_RE.finditer(text))
+    forms: Dict[str, Dict[str, str]] = {}
+    for index, mark in enumerate(marks):
+        name = (mark.group(1) or mark.group(2) or "").strip()
+        if not name:
+            continue
+        end = marks[index + 1].start() if index + 1 < len(marks) else len(text)
+        found = _STATED_FORM_RE.search(text[mark.end():end])
+        if found:
+            forms[name] = {"shape": found.group(1)}
+    if not forms:
+        return str(script or "")
+    return apply_returned_forms(script, forms)
+
+
+_KEY_LIGHT_RE = re.compile(r"光质=([^\s｜\|，,。\n]+)")
+_OPENING_SIDE_RE = re.compile(r"受光开口=(东|南|西|北|无)")
+_SUN_OFFSET = {"东": (12.0, 0.0), "西": (-12.0, 0.0), "南": (0.0, -12.0), "北": (0.0, 12.0)}
+
+
+def _light_call(name: str, east: float, north: float, height: float, kind: str) -> str:
+    return "light(" + ", ".join([
+        json.dumps(name, ensure_ascii=False),
+        f"east={_script_number(east)}",
+        f"north={_script_number(north)}",
+        f"height={_script_number(height)}",
+        "kind=" + json.dumps(kind, ensure_ascii=False),
+        'role="key"',
+    ]) + ")"
+
+
+def _indoor_point(east: float, north: float, gap: float = 0.2) -> Tuple[float, float]:
+    dist = math.hypot(east, north)
+    if dist < 1e-4:
+        return east, north
+    scale = max(0.0, dist - gap) / dist
+    return east * scale, north * scale
+
+
+def key_light_calls(opening: str, boxes: Sequence[LayoutBox]) -> str:
+    """One key light at 光质. The plate and every beat script place this same point."""
+    found = _KEY_LIGHT_RE.search(str(opening or ""))
+    if found is None:
+        return ""
+    name = found.group(1).strip()
+    if not name or name == "无":
+        return ""
+    if name in {"天光", "天幕"}:
+        side = "南"
+        marked = _OPENING_SIDE_RE.search(str(opening or ""))
+        if marked and marked.group(1) in _SUN_OFFSET:
+            side = marked.group(1)
+        east, north = _SUN_OFFSET[side]
+        return _light_call(name, east, north, 8.0, "sun")
+    host = next((box for box in boxes if box.name == name or name in box.name or box.name in name), None)
+    if host is None:
+        return ""
+    east, north = _indoor_point(host.cx, host.cy)
+    kind = "area" if host.kind in {"window", "screen", "wall"} else "point"
+    return _light_call(name, east, north, host.cz, kind)
+
+
+_WHITE_LIGHT_RE = re.compile(
+    r"光=([^｜|\n]+)｜东=([^｜|\n]+)｜北=([^｜|\n]+)｜高=([^｜|\n]+)｜种类=([^｜|\n]+)"
+)
+
+
+def light_calls_from_white_model(text: str) -> str:
+    """光= lines in 【白模测算】 become the same light() the layout plate writes."""
+    lines: List[str] = []
+    seen = set()
+    for item in _WHITE_LIGHT_RE.finditer(str(text or "")):
+        name = item.group(1).strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        kind_word = item.group(5).strip()
+        kind = "sun" if kind_word == "天光" else ("area" if kind_word == "窗" else "point")
+        try:
+            east = float(item.group(2))
+            north = float(item.group(3))
+            height = float(item.group(4))
+        except ValueError:
+            continue
+        lines.append(_light_call(name, east, north, height, kind))
+    return "\n".join(lines)
+
+
+def script_from_opening(opening: str) -> str:
+    """Read the layout masses from the design opening.
+
+    The plate and the white-model four-grid render this same script.
+    The four-grid only changes the camera.
+    """
+    boxes, meta = parse_layout_boxes(opening)
+    boxes = supplement_layout_boxes(opening, boxes, meta)
+    script = _apply_open_state(script_from_boxes(boxes, float(meta.get("focal") or 35)), opening)
+    script = apply_ground_name(apply_screens(apply_facing(script, opening), opening), opening)
+    script = apply_stated_forms(script, opening)
+    from app.services.script_analysis_flow.environment_layout_job import apply_asset_shapes
+
+    script = apply_asset_shapes(script)
+    checked, _meta = boxes_from_layout_script(script)
+    gap = layout_script_gaps(opening, checked)
+    if gap:
+        raise LayoutError(gap)
+    lights = key_light_calls(opening, checked)
+    if lights:
+        script = script.rstrip() + "\n" + lights
+    return script
 
 
 def occupant_mass_script(rows: Sequence[Dict[str, Any]]) -> str:
@@ -1925,6 +2482,10 @@ def occupant_mass_script(rows: Sequence[Dict[str, Any]]) -> str:
         face_bit = ""
         if face in {"东", "南", "西", "北", "上"}:
             face_bit = ", face=" + json.dumps(face, ensure_ascii=False)
+        pose = str(row.get("pose") or "").strip()
+        if pose == "躺":
+            pose = "卧"
+        pose_bit = ", pose=" + json.dumps(pose, ensure_ascii=False) if pose in {"站", "坐", "卧"} else ""
         lines.append(
             "mass("
             + ", ".join(
@@ -1940,9 +2501,42 @@ def occupant_mass_script(rows: Sequence[Dict[str, Any]]) -> str:
                 ]
             )
             + face_bit
+            + pose_bit
             + ")"
         )
     return "\n".join(lines)
+
+
+def script_without_bodies(script: str) -> str:
+    """People and loose props do not enter a clay plate."""
+    kept: List[str] = []
+    for line in str(script or "").splitlines():
+        found = _MASS_CALL.match(line.strip())
+        if found is not None and _unquote(found.group("kind")).strip() in {"person", "prop", "人", "角色", "道具"}:
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def script_without_occupants(script: str, occupants: str) -> str:
+    """The style sheet keeps the room. People and loose props stay off that render."""
+    extra = [line.strip() for line in str(occupants or "").splitlines() if line.strip()]
+    if not extra:
+        return str(script or "").strip()
+    names = set()
+    for line in extra:
+        found = _MASS_CALL.match(line)
+        if found is not None:
+            names.add(_unquote(found.group("name")).strip())
+    if not names:
+        return str(script or "").strip()
+    kept: List[str] = []
+    for line in str(script or "").splitlines():
+        found = _MASS_CALL.match(line.strip())
+        if found is not None and _unquote(found.group("name")).strip() in names:
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def merge_occupant_script(script: str, occupants: str) -> str:
@@ -2045,7 +2639,6 @@ def boxes_from_layout_script(script: str) -> Tuple[List[LayoutBox], Dict[str, An
     return boxes, {"focal": focal, "wall_h": 2.9, "spans": (4.0, 4.0, 4.0, 4.0)}
 
 
-_SCREEN_HOST_RE = re.compile(r"控制台|操作台|整备台|保险台|操纵台|全息台")
 _SCREEN_SLAB_RE = re.compile(r"屏|全息|光幕|巨幕|矩阵")
 _SCREEN_WALL_RE = re.compile(r"壁关系=(贴墙|悬挂|齐平|嵌入)|落点=([北东南西])")
 
@@ -2063,6 +2656,7 @@ def _screen_subjects(opening: str) -> List[Dict[str, Any]]:
     marks = list(_SUBJECT_HEAD_RE.finditer(text))
     wall_m = _WALL_H_RE.search(text)
     wall_h = float(wall_m.group(1)) if wall_m else 2.9
+    holo_place = re.search(r"总裁办|高管办|高端办公", text) is not None
     subjects: List[Dict[str, Any]] = []
     for index, mark in enumerate(marks):
         name = (mark.group(1) or mark.group(2) or "").strip()
@@ -2073,12 +2667,32 @@ def _screen_subjects(opening: str) -> List[Dict[str, Any]]:
         if header >= 0:
             end = header
         clause = text[mark.end():end]
+        if re.search(r"壁关系=墙皮", clause):
+            continue
         faces = _clause_faces(clause)
         screen_face = _normalize_face(faces.get("屏面朝向"))
         if screen_face not in {"北", "东", "南", "西"}:
             continue
+        display_body = re.sub(r"屏面朝向=(?:朝上|无|北|东|南|西)", "", clause)
+        if _PLAIN_COUNTER_RE.search(name) and not _DISPLAY_MARK_RE.search(name + display_body):
+            continue
         top_face = _normalize_face(faces.get("朝向"))
-        host = top_face == "上" or bool(_SCREEN_HOST_RE.search(name))
+        on_wall = bool(_SCREEN_WALL_RE.search(clause))
+        named_holo = "全息" in name
+        place_holo = (
+            holo_place
+            and top_face == "上"
+            and not on_wall
+            and not _PLAIN_COUNTER_RE.search(name)
+            and not _SCREEN_HOST_RE.search(name)
+            and bool(_HOST_NAME_RE.search(name))
+        )
+        if top_face == "上" and not on_wall and not _display_subject(name, clause) and not place_holo:
+            subjects.append({"name": name, "drop_panel": True, "east": None, "north": None})
+            continue
+        host = (_display_subject(name, clause) or place_holo or named_holo) and (
+            top_face == "上" or bool(_SCREEN_HOST_RE.search(name))
+        )
         if host and _SCREEN_SLAB_RE.search(name) and top_face != "上" and not _SCREEN_HOST_RE.search(name):
             host = False
         origin = _ORIGIN_RE.search(clause)
@@ -2086,10 +2700,12 @@ def _screen_subjects(opening: str) -> List[Dict[str, Any]]:
         plan = _PLAN_RE.search(clause)
         lift = _LIFT_RE.search(clause)
         parallel = _AXIS_RE.search(clause)
+        form = _FORM_RE.search(clause)
         subjects.append(
             {
                 "name": name,
                 "host": host,
+                "holo": bool(host and (named_holo or place_holo)),
                 "face": screen_face,
                 "east": float(origin.group(2)) if origin else None,
                 "north": float(origin.group(1)) if origin else None,
@@ -2097,8 +2713,9 @@ def _screen_subjects(opening: str) -> List[Dict[str, Any]]:
                 "plan": tuple(float(plan.group(i)) for i in (1, 2)) if plan else None,
                 "parallel": parallel.group(1) if parallel else "",
                 "lift": float(lift.group(1)) if lift else None,
-                "on_wall": bool(_SCREEN_WALL_RE.search(clause)) or ("壁" in name and "立式" not in name),
-                "standing": "立式" in name,
+                "form": form.group(1) if form else "",
+                "on_wall": on_wall,
+                "standing": not on_wall and not host,
                 "wall_h": wall_h,
             }
         )
@@ -2139,6 +2756,8 @@ def _default_screen_size(item: Dict[str, Any]) -> Tuple[float, float, float, flo
     """Width, height, thick, bottom. Meters already on the subject stay; the rest is only the white-model slab."""
     if item["along"] is not None:
         width, height, thick = item["along"]
+    elif item["standing"] and "全息" in str(item.get("name") or ""):
+        width, height, thick = 0.9, 1.2, 0.32
     elif item["standing"]:
         width, height, thick = 0.9, 1.6, 0.06
     elif item["on_wall"]:
@@ -2150,7 +2769,7 @@ def _default_screen_size(item: Dict[str, Any]) -> Tuple[float, float, float, flo
     elif item["standing"]:
         bottom = 0.0
     elif item["on_wall"]:
-        bottom = max(0.3, item["wall_h"] * 0.35)
+        bottom = max(0.0, (item["wall_h"] - height) / 2)
     else:
         bottom = 0.9
     return width, height, thick, bottom
@@ -2173,10 +2792,15 @@ def _mass_line(name: str, kind: str, values: Dict[str, Any]) -> str:
         "low_z",
         "high_z",
         "face",
+        "shape",
+        "pose",
+        "swing",
+        "arc",
+        "glaze",
     ):
         if key not in values or values[key] in ("", None):
             continue
-        if key in {"state", "face"}:
+        if key in {"state", "face", "shape", "pose", "swing", "arc", "glaze"}:
             parts.append(key + "=" + json.dumps(str(values[key]), ensure_ascii=False))
         else:
             parts.append(f"{key}={_script_number(float(values[key]))}")
@@ -2192,7 +2816,7 @@ def _mass_values(found: re.Match) -> Dict[str, Any]:
     return values
 
 
-def _panel_on(host: Dict[str, Any], face: str) -> Dict[str, Any]:
+def _panel_on(host: Dict[str, Any], face: str, volume: bool = False) -> Dict[str, Any]:
     along_east = float(host.get("along_east") or 0.9)
     along_north = float(host.get("along_north") or 0.9)
     height = float(host.get("height") or 0.75)
@@ -2200,11 +2824,20 @@ def _panel_on(host: Dict[str, Any], face: str) -> Dict[str, Any]:
     east = float(host.get("east") or 0.0)
     north = float(host.get("north") or 0.0)
     across = along_east if face in {"北", "南"} else along_north
-    width = max(0.45, min(across * 0.7, 1.2))
-    panel_h = 0.42
-    thick = 0.04
+    reach = along_north if face in {"北", "南"} else along_east
+    if volume:
+        depth = 0.32
+        width = max(0.50, min(across * 0.55, 1.10))
+        panel_h = 0.40
+        thick = depth
+        inset = max(0.0, reach / 2 - depth / 2)
+        shift = {"北": (0.0, inset), "南": (0.0, -inset), "东": (inset, 0.0), "西": (-inset, 0.0)}
+    else:
+        width = max(0.45, min(across * 0.7, 1.2))
+        panel_h = 0.42
+        thick = 0.04
+        shift = {"北": (0.0, along_north / 2), "南": (0.0, -along_north / 2), "东": (along_east / 2, 0.0), "西": (-along_east / 2, 0.0)}
     sx, sy, sz = _screen_axes(face, width, panel_h, thick)
-    shift = {"北": (0.0, along_north / 2), "南": (0.0, -along_north / 2), "东": (along_east / 2, 0.0), "西": (-along_east / 2, 0.0)}
     dx, dy = shift[face]
     return {
         "east": east + dx,
@@ -2217,12 +2850,154 @@ def _panel_on(host: Dict[str, Any], face: str) -> Dict[str, Any]:
     }
 
 
+def drop_wall_screens(script: str) -> str:
+    """A wall keeps its own line. A second screen that reuses the wall's name is not another wall."""
+    lines = str(script or "").splitlines()
+    wall_names = set()
+    for raw in lines:
+        found = _MASS_CALL.match(raw.strip())
+        if found is None:
+            continue
+        if _unquote(found.group("kind")).strip() == "wall":
+            wall_names.add(_unquote(found.group("name")).strip())
+    if not wall_names:
+        return str(script or "")
+    kept: List[str] = []
+    for raw in lines:
+        found = _MASS_CALL.match(raw.strip())
+        if (
+            found is not None
+            and _unquote(found.group("kind")).strip() == "screen"
+            and _unquote(found.group("name")).strip() in wall_names
+        ):
+            continue
+        kept.append(raw)
+    return "\n".join(kept)
+
+
+def _drop_named_masses(script: str, names: set) -> str:
+    if not names:
+        return str(script or "")
+    kept: List[str] = []
+    for raw in str(script or "").splitlines():
+        found = _MASS_CALL.match(raw.strip())
+        if found is not None and _unquote(found.group("name")).strip() in names:
+            continue
+        kept.append(raw)
+    return "\n".join(kept)
+
+
+def _wall_masses(lines: Sequence[str]) -> List[Dict[str, Any]]:
+    walls: List[Dict[str, Any]] = []
+    for raw in lines:
+        found = _MASS_CALL.match(str(raw).strip())
+        if found is None or _unquote(found.group("kind")) != "wall":
+            continue
+        values = _mass_values(found)
+        if "east" in values and "north" in values:
+            walls.append(values)
+    return walls
+
+
+def _screen_against_wall(
+    face: str,
+    east: float,
+    north: float,
+    thick: float,
+    walls: Sequence[Dict[str, Any]],
+) -> Tuple[float, float]:
+    """贴墙的屏背面贴室内面，中心向室内进入自己厚的一半。"""
+    if face not in {"东", "南", "西", "北"} or thick <= 0:
+        return east, north
+
+    def along_east(wall: Dict[str, Any]) -> float:
+        return float(wall.get("along_east") or 0)
+
+    def along_north(wall: Dict[str, Any]) -> float:
+        return float(wall.get("along_north") or 0)
+
+    if face in {"南", "北"}:
+        horizontal = [wall for wall in walls if along_east(wall) >= along_north(wall) > 0]
+        if face == "南":
+            behind = [wall for wall in horizontal if float(wall["north"]) >= north - thick]
+            if not behind:
+                return east, north
+            wall = min(behind, key=lambda item: float(item["north"]))
+            inner = float(wall["north"]) - along_north(wall) / 2
+            return east, inner - thick / 2
+        behind = [wall for wall in horizontal if float(wall["north"]) <= north + thick]
+        if not behind:
+            return east, north
+        wall = max(behind, key=lambda item: float(item["north"]))
+        inner = float(wall["north"]) + along_north(wall) / 2
+        return east, inner + thick / 2
+    vertical = [wall for wall in walls if along_north(wall) > along_east(wall) > 0]
+    if face == "西":
+        behind = [wall for wall in vertical if float(wall["east"]) >= east - thick]
+        if not behind:
+            return east, north
+        wall = min(behind, key=lambda item: float(item["east"]))
+        inner = float(wall["east"]) - along_east(wall) / 2
+        return inner - thick / 2, north
+    behind = [wall for wall in vertical if float(wall["east"]) <= east + thick]
+    if not behind:
+        return east, north
+    wall = max(behind, key=lambda item: float(item["east"]))
+    inner = float(wall["east"]) + along_east(wall) / 2
+    return inner + thick / 2, north
+
+
+def apply_ground_name(script: str, opening: str) -> str:
+    """地面和天花写成同一个名字时，地面改用下=这一片地的名字。"""
+    found = _DOWN_NAME_RE.search(opening or "")
+    if not found:
+        return script
+    raw = found.group(1)
+    ground = raw
+    for tail in ("满铺", "通铺"):
+        if ground.endswith(tail) and len(ground) > len(tail):
+            ground = ground[: -len(tail)]
+            break
+    aliases = {raw, ground}
+    rows = list(str(script or "").splitlines())
+    ceilings = set()
+    parsed = []
+    for raw in rows:
+        match = _MASS_CALL.match(raw.strip())
+        parsed.append((raw, match))
+        if match is not None and _unquote(match.group("kind")) == "ceiling":
+            ceilings.add(_unquote(match.group("name")).strip())
+    lines: List[str] = []
+    for raw, match in parsed:
+        if match is None:
+            lines.append(raw)
+            continue
+        name = _unquote(match.group("name")).strip()
+        kind = _unquote(match.group("kind"))
+        if kind == "floor" and name != ground and (name in ceilings or name in aliases):
+            lines.append(
+                f"mass({json.dumps(ground, ensure_ascii=False)}, {match.group('kind')}{match.group('rest')})"
+            )
+            continue
+        lines.append(raw)
+    return "\n".join(lines)
+
+
 def apply_screens(script: str, opening: str) -> str:
     """Stand each screen on the axis its screen faces. A display top keeps the table and adds the panel."""
-    subjects = [item for item in _screen_subjects(opening) if item["east"] is not None and item["north"] is not None]
+    found_subjects = _screen_subjects(opening)
+    script = _drop_named_masses(
+        script,
+        {item["name"] + "屏面" for item in found_subjects if item.get("drop_panel") or item.get("holo")},
+    )
+    subjects = [
+        item
+        for item in found_subjects
+        if not item.get("drop_panel") and item.get("east") is not None and item.get("north") is not None
+    ]
     if not subjects:
-        return str(script or "")
-    lines = str(script or "").splitlines()
+        return drop_wall_screens(script)
+    lines = script.splitlines()
     parsed: List[Optional[re.Match]] = [_MASS_CALL.match(line.strip()) for line in lines]
     names = []
     for found in parsed:
@@ -2232,7 +3007,7 @@ def apply_screens(script: str, opening: str) -> str:
             names.append(_unquote(found.group("name")).strip())
     extra: List[str] = []
     for item in subjects:
-        panel_name = item["name"] + "屏面"
+        panel_name = item["name"] + ("体" if "全息" in item["name"] else "全息") if item.get("holo") else item["name"] + "屏面"
         if item["host"]:
             host_at = names.index(item["name"]) if item["name"] in names else -1
             if host_at < 0:
@@ -2246,7 +3021,7 @@ def apply_screens(script: str, opening: str) -> str:
                     "north": item["north"],
                     "along_east": along_east,
                     "along_north": along_north,
-                    "height": _furniture_height(item["name"]),
+                    "height": _height_for_form(item.get("form") or ""),
                     "bottom": item["lift"] or 0.0,
                     "face": "上",
                 }
@@ -2259,7 +3034,7 @@ def apply_screens(script: str, opening: str) -> str:
                 host_values.setdefault("east", item["east"])
                 host_values.setdefault("north", item["north"])
                 lines[host_at] = _mass_line(item["name"], "furniture", host_values)
-            panel = _panel_on(host_values, item["face"])
+            panel = _panel_on(host_values, item["face"], volume=bool(item.get("holo")))
             if panel_name in names:
                 at = names.index(panel_name)
                 lines[at] = _mass_line(panel_name, "screen", panel)
@@ -2292,16 +3067,32 @@ def apply_screens(script: str, opening: str) -> str:
             values["along_east"], values["along_north"], values["height"] = shaped
             values["east"] = float(current.get("east", item["east"]))
             values["north"] = float(current.get("north", item["north"]))
-            if "bottom" in current and item["lift"] is None:
-                values["bottom"] = float(current["bottom"])
             if item["lift"] is not None:
                 values["bottom"] = item["lift"]
+            elif item["on_wall"] and abs(float(current.get("bottom") or 0)) < 1e-6:
+                values["bottom"] = max(0.0, (item["wall_h"] - values["height"]) / 2)
+            elif "bottom" in current:
+                values["bottom"] = float(current["bottom"])
+        if item["on_wall"]:
+            thick_axis = (
+                float(values["along_north"])
+                if item["face"] in {"南", "北"}
+                else float(values["along_east"])
+            )
+            values["east"], values["north"] = _screen_against_wall(
+                item["face"],
+                float(values["east"]),
+                float(values["north"]),
+                thick_axis,
+                _wall_masses(lines),
+            )
+        if item["name"] in names:
             lines[at] = _mass_line(item["name"], "screen", values)
         else:
             extra.append(_mass_line(item["name"], "screen", values))
     if extra:
         lines.extend(extra)
-    return "\n".join(lines)
+    return drop_wall_screens("\n".join(lines))
 
 
 def apply_facing(script: str, opening: str) -> str:

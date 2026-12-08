@@ -363,6 +363,8 @@ def test_main_environment_quad_prompt_requires_opening_and_four_cells():
     assert kept.startswith("【六面一次】")
     assert "【四向拼图】" not in kept
     assert environment_opening_to_keep(cells, opening, "") == opening.strip()
+    new_opening = "【六面一次】\n北壁=前厅。\n"
+    assert environment_opening_to_keep(new_opening, opening, "") == new_opening.strip()
     short_prefix = "【定位】\n后厨。\n【主体外形】\n黑铸铁。\n"
     assert environment_opening_to_keep(short_prefix + cells, draft, short_prefix) == draft.strip()
     assert "【六面一次】" in environment_opening_to_keep(short_prefix + cells, draft, short_prefix)
@@ -706,6 +708,41 @@ def test_single_quad_apply_writes_the_folded_library_row():
     assert other.generation_prompt_cn == "另一处"
 
 
+def test_quad_apply_drops_the_previous_layout_pictures():
+    cells = (
+        "【四向拼图】\n"
+        "[0度格-左上·北]\n"
+        "[90度格-右上·东]\n"
+        "[180度格-左下·南]\n"
+        "[270度格-右下·西]\n"
+    )
+    opening = "【定位】\n后厨。\n【六面一次】\n北壁=封闭面。\n"
+    entity = _QuadEntity("客栈 大堂｜室内")
+    entity.custom_attributes = {
+        "layout_image_url": "https://old/quad.png",
+        "layout_plate_url": "https://old/plate.png",
+        "layout_control_url": "https://old/control.png",
+        "layout_script": "old",
+        "layout_boxes": [],
+        "layout_opening_digest": "old",
+    }
+    apply_main_environment_quad_prompts(
+        _QuadDb([entity]),
+        project_id=1,
+        episode_id=7,
+        rows=[{"name": "客栈大堂", "generation_prompt_cn": cells}],
+        openings={"客栈大堂": opening},
+    )
+    attrs = entity.custom_attributes
+    assert "layout_image_url" not in attrs
+    assert "layout_plate_url" not in attrs
+    assert "layout_control_url" not in attrs
+    assert "layout_script" not in attrs
+    assert "layout_boxes" not in attrs
+    assert "layout_opening_digest" not in attrs
+    assert attrs["main_environment_opening"].startswith("【定位】")
+
+
 def test_build_item_persists_frame_anchors():
     item = build_derived_environment_item(
         {
@@ -724,7 +761,7 @@ def test_build_item_persists_frame_anchors():
     assert attrs["frame_left"] == "楼梯口"
     assert attrs["frame_right"] == "账房窗"
     assert attrs["offscreen"] == "大门"
-    assert item["anchor_description"] == "简要特征=柜台（正面）"
+    assert item["anchor_description"] == "柜台"
     assert "楼梯口" not in item["anchor_description"]
     assert "大门" not in item["anchor_description"]
     assert "画左=" not in item["anchor_description"]
@@ -777,10 +814,11 @@ def test_derived_anchor_description_uses_world_and_hang_when_visible():
     by_name = {item["name"]: item for item in parse_derived_env_extract_items(text)}
     north = build_derived_environment_item(by_name["0度客栈大堂"])
     south = build_derived_environment_item(by_name["180度客栈大堂"])
-    assert north["anchor_description"] == "简要特征=客栈大门（正面）"
+    assert north["anchor_description"] == "古代中国客栈，客栈大门，八仙桌"
     assert "整体环境锚点=" not in north["anchor_description"]
     assert "挂靠锚点=" not in north["anchor_description"]
-    assert south["anchor_description"] == "简要特征=柜台（正面）"
+    assert "（正面）" not in north["anchor_description"]
+    assert south["anchor_description"] == "古代中国客栈，柜台，八仙桌"
     assert "整体环境锚点=" not in south["anchor_description"]
     assert north["custom_attributes"]["hang_visible"] is False
     assert south["custom_attributes"]["hang_visible"] is True
@@ -793,15 +831,15 @@ def test_derived_anchor_description_uses_world_and_hang_when_visible():
         frame_left="贴墙木楼梯",
         frame_right="雕花窗格",
         offscreen="红木柜台",
-    ) == "简要特征=客栈大门（正面）"
+    ) == "古代中国客栈，客栈大门"
     assert format_derived_anchor_description(
         world_anchor="古代中国客栈",
         hang_anchor="柜台",
         hang_visible=True,
-    ) == ""
+    ) == "古代中国客栈"
     assert format_derived_anchor_description(
         background="红木柜台与酒架、雕花窗、石狮、匾额",
-    ) == "简要特征=红木柜台（正面），酒架（正面），雕花窗（正面）"
+    ) == "红木柜台，酒架，雕花窗，石狮，匾额"
 
 
 def test_derived_anchors_copy_matching_main_env_angle_subjects():
@@ -832,6 +870,7 @@ def test_derived_anchors_copy_matching_main_env_angle_subjects():
     assert mains["客栈大堂"]["180"] == "红木柜台与酒架"
     assert mains["客栈大堂"]["270"] == "贴墙木楼梯"
     assert mains["客栈大堂"]["空中"] == "通高梁架"
+    assert mains["客栈大堂"]["中心"] == "八仙桌"
 
     by_name = {item["name"]: item for item in parse_derived_env_extract_items(text)}
     zero = by_name["0度客栈大堂"]
@@ -852,7 +891,7 @@ def test_derived_anchors_copy_matching_main_env_angle_subjects():
     assert look_up["offscreen"] == "红木柜台与酒架"
 
     built = build_derived_environment_item(zero)
-    assert built["anchor_description"] == "简要特征=客栈大门（正面）"
+    assert built["anchor_description"] == "客栈大门，八仙桌"
     assert built["custom_attributes"]["offscreen"] == "红木柜台与酒架"
     assert "无" not in built["anchor_description"]
     assert "画左=" not in built["anchor_description"]
@@ -861,13 +900,13 @@ def test_derived_anchors_copy_matching_main_env_angle_subjects():
     assert "贴墙木楼梯" not in built["anchor_description"]
     assert "雕花窗格" not in built["anchor_description"]
     assert "红木柜台" not in built["anchor_description"]
-    assert "八仙桌" not in built["anchor_description"]
+    assert "（正面）" not in built["anchor_description"]
     reverse_built = build_derived_environment_item(reverse)
-    assert reverse_built["anchor_description"] == "简要特征=红木柜台（正面），酒架（正面）"
+    assert reverse_built["anchor_description"] == "红木柜台，酒架，八仙桌"
     assert "客栈大门" not in reverse_built["anchor_description"]
     assert "雕花窗格" not in reverse_built["anchor_description"]
     look_up_built = build_derived_environment_item(look_up)
-    assert look_up_built["anchor_description"] == "简要特征=通高梁架（正面）"
+    assert look_up_built["anchor_description"] == "通高梁架，八仙桌"
     assert "画外=" not in look_up_built["anchor_description"]
     assert "红木柜台" not in look_up_built["anchor_description"]
     assert format_derived_anchor_description(
@@ -891,8 +930,8 @@ def test_sample_ingest_writes_frame_and_reference_anchors():
         for row in group["payload"]["environments"]
     }
     zero = by_name["0度客栈大堂"]["anchor_description"]
-    assert zero == "简要特征=柜台（正面）"
-    assert by_name["180度客栈大堂"]["anchor_description"] == "简要特征=正门（正面）"
+    assert zero == "柜台"
+    assert by_name["180度客栈大堂"]["anchor_description"] == "正门"
     assert "画左=" not in zero
     assert "楼梯口" not in zero
     assert "账房窗" not in zero
@@ -937,14 +976,14 @@ def test_chosen_reference_subjects_cover_explicit_env_anchors():
     by_name = {item["name"]: item for item in parse_derived_env_extract_items(text)}
     zero = build_derived_environment_item(by_name["0度客栈大堂"])
     reverse = build_derived_environment_item(by_name["180度客栈大堂"])
-    assert zero["anchor_description"] == (
-        "简要特征=八仙桌，客栈大门（正面），雕花窗格（右侧面），"
-        "贴墙木楼梯（左侧面）"
-    )
+    assert zero["anchor_description"] == "客栈大门，八仙桌"
     assert "红木柜台" not in zero["anchor_description"]
+    assert "雕花窗格" not in zero["anchor_description"]
+    assert "贴墙木楼梯" not in zero["anchor_description"]
     assert "机位后不可见" not in zero["anchor_description"]
+    assert "（正面）" not in zero["anchor_description"]
     assert "掌柜" not in zero["anchor_description"]
-    assert reverse["anchor_description"] == "简要特征=红木柜台（正面）"
+    assert reverse["anchor_description"] == "红木柜台"
     assert "八仙桌" not in reverse["anchor_description"]
     assert zero["custom_attributes"]["chosen_references"] == "八仙桌、客栈大门、雕花窗格、贴墙木楼梯、红木柜台"
 
@@ -969,9 +1008,12 @@ def test_180_anchor_description_keeps_visible_faces_only():
         ],
     )
     assert described == (
-        "简要特征=黑色大理石行政案台，真皮高背椅，大理石茶几，南向双开防爆大门（正面）"
+        "南向双开防爆大门，黑色大理石行政案台，真皮高背椅，大理石茶几"
     )
     assert "落地窗" not in described
+    assert "东壁屏风" not in described
+    assert "西壁书柜" not in described
+    assert "（正面）" not in described
     rewritten = (
         "简要特征=黑色大理石行政案台，真皮高背椅，大理石茶几，"
         "南向双开防爆大门，北向全景防弹落地窗"
@@ -979,11 +1021,11 @@ def test_180_anchor_description_keeps_visible_faces_only():
     assert drop_invisible_anchor_features(
         rewritten,
         offscreen="北向全景防弹落地窗",
-    ) == "简要特征=黑色大理石行政案台，真皮高背椅，大理石茶几，南向双开防爆大门"
+    ) == "黑色大理石行政案台，真皮高背椅，大理石茶几，南向双开防爆大门"
     assert drop_invisible_anchor_features(
         "简要特征=红木柜台（正面），客栈大门（机位后不可见）",
         offscreen="客栈大门",
-    ) == "简要特征=红木柜台（正面）"
+    ) == "红木柜台"
 
 
 def test_derived_env_anchors_drop_character_and_prop_content():
@@ -1010,7 +1052,7 @@ def test_derived_env_anchors_drop_character_and_prop_content():
     item = parse_derived_env_extract_items(dirty)[0]
     built = build_derived_environment_item(item)
     anchor = built["anchor_description"]
-    assert anchor == "简要特征=二楼雕花栏杆（正面）"
+    assert anchor == "二楼雕花栏杆"
     assert "客栈大门" not in anchor
     assert "柜台" not in anchor
     assert "二楼客房木门" not in anchor
@@ -1050,6 +1092,50 @@ def test_state_cut_json_hangs_same_angle_parent():
     assert attrs["source_main_environment"] == "客栈大堂"
     assert attrs["main_environment"] == "客栈大堂_沙尘"
     assert attrs["state_delta"] == "地面沙尘加厚"
+
+
+def test_camera_raise_does_not_become_a_derived_main():
+    from app.services.script_analysis_flow.derived_env_ingest import group_derived_environment_jsons
+
+    item = build_derived_environment_item(
+        {
+            "name": "0度集团总裁办_抬镜",
+            "main": "集团总裁办",
+            "angle": 0,
+            "kind": "衍生的衍生",
+            "trigger": "抬镜",
+            "parent": "0度集团总裁办",
+            "state_delta": "镜头沿望向往前移；本拍可见主体仍在画内；桌与地面不改",
+        }
+    )
+    assert item["name"] == "0度集团总裁办_抬镜"
+    assert item["visual_dependencies"] == ["ENV:[0度集团总裁办]"]
+    prompt = item["generation_prompt_cn"]
+    assert "往前移" in prompt
+    assert "仍在画内" in prompt
+    assert "桌与地面不改" in prompt
+    assert "一个洞" not in prompt
+    assert "崩碎" not in prompt
+    assert "状态Delta" not in prompt
+    attrs = item["custom_attributes"]
+    assert attrs["derived_kind"] == "camera_raise"
+    assert attrs["derived_from_state"] is False
+    assert attrs["derived_main_environment"] == ""
+    groups = group_derived_environment_jsons(
+        [
+            {
+                "name": "0度集团总裁办_抬镜",
+                "main": "集团总裁办",
+                "angle": 0,
+                "kind": "衍生的衍生",
+                "trigger": "抬镜",
+                "parent": "0度集团总裁办",
+                "state_delta": "镜头沿望向往前移；本拍可见主体仍在画内；桌与地面不改",
+            }
+        ]
+    )
+    names = [row["name"] for row in groups[0]["payload"]["environments"]]
+    assert names == ["0度集团总裁办_抬镜"]
 
 
 def test_group_json_by_main_environment():
@@ -1515,6 +1601,11 @@ def test_strip_beat_notes_removes_analysis_and_legacy_transition():
         "────【Beat切换说明】────\n变化过程=走位=无\n"
         "────【Beat切换说明结束】────\n"
         "[BEAT_END:9]\n"
+        "[BEAT_START:10]\n"
+        "────【建置】────\n当前环境=0度无极宗山顶广场｜景别=CU\n"
+        "[场记分析]\n本拍主体=CHAR:[@陆沉]|可见=部分可见\n"
+        "[场记分析结束]\n"
+        "[BEAT_END:10]\n"
     )
     cleaned = strip_beat_transition_notes_from_script(source)
     assert "【建置】" in cleaned
@@ -1563,6 +1654,12 @@ def test_pipeline_ingests_derived_env_immediately_after_framing():
     assert framing_idx != -1
     assert ingest_idx > framing_idx
     assert ingest_idx < staging_continue
+    loop = src.split("for step_name, prompt_file in post_steps:", 1)[1]
+    plate = loop.find("_start_beat_layout_plates")
+    call = loop.find("await _call_scene_subskill")
+    angle = loop.find("await _angle_text_before_staging")
+    staged = loop.find("staging_scene_with_visibility")
+    assert 0 <= plate < angle < staged < call < loop.find("_ingest_derived_environments_after_framing")
 
 
 def test_special_note_injected_into_generation_prompt():

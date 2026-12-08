@@ -100,6 +100,8 @@ def resolve_checked_prompt(entity: Any, override: Optional[str] = None) -> str:
 
 def _is_single_cell_check(entity: Any, text: str, derived_kind: str) -> bool:
     """Angle derivatives are checked as one cropped cell, never as the whole four-grid."""
+    if derived_kind == "camera_raise":
+        return False
     if derived_kind in {"first_cut", "special"}:
         return True
     blob = f"{text}\n{getattr(entity, 'generation_prompt_cn', '') or ''}"

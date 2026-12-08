@@ -112,6 +112,17 @@ async def _run_generate_image(
 ):
     reservation_tx = None
     reservation_tx_id: Optional[int] = None
+    entity_hint = getattr(req, "entity_id", None)
+    if entity_hint not in (None, ""):
+        try:
+            from app.services.script_analysis_flow.layout_style_control import reused_plate_url
+
+            plate_entity = db.query(Entity).filter(Entity.id == int(entity_hint)).first()
+            reused_plate = reused_plate_url(plate_entity, db)
+        except Exception:
+            reused_plate = ""
+        if reused_plate:
+            return {"url": reused_plate, "metadata": {"reused_plate": True}}
     runtime_target = _resolve_media_runtime_target(
         provider=req.provider,
         model=req.model,
@@ -718,6 +729,7 @@ async def _run_generate_image(
         if is_subject_generation:
             image_provider_options["__asset_type"] = "subject"
 
+        style_entity = None
         if is_subject_generation and resolved_subject_type:
             subject_entity = None
             entity_id_hint = getattr(req, "entity_id", None)
@@ -726,6 +738,7 @@ async def _run_generate_image(
                     subject_entity = db.query(Entity).filter(Entity.id == int(entity_id_hint)).first()
                 except Exception:
                     subject_entity = None
+            style_entity = subject_entity
             image_provider_options["__subject_type"] = resolved_subject_type
             image_provider_options["__asset_type"] = "subject"
             if getattr(req, "entity_id", None) not in (None, ""):
@@ -807,6 +820,35 @@ async def _run_generate_image(
             "image",
         )
 
+        prompt_text = req.prompt
+        image_refs = req.ref_image_url
+        if style_entity is not None and not bool(getattr(req, "camera_adjust", None)):
+            from app.services.script_analysis_flow.layout_style_control import (
+                apply_environment_style_refs,
+                ensure_layout_line,
+                ensure_yaw_clay,
+            )
+
+            try:
+                ensure_yaw_clay(style_entity, db, int(getattr(current_user, "id", 0) or 0))
+            except Exception:
+                logger.warning("[GenerateImage] yaw clay skipped", exc_info=True)
+            try:
+                ensure_layout_line(style_entity, db, int(getattr(current_user, "id", 0) or 0))
+            except Exception:
+                logger.warning("[GenerateImage] line sheet skipped", exc_info=True)
+            try:
+                prompt_text, image_refs = apply_environment_style_refs(
+                    style_entity,
+                    req.prompt,
+                    req.ref_image_url,
+                    db,
+                    keep_source=bool(getattr(req, "image_edit_only", None)),
+                )
+            except Exception:
+                prompt_text = req.prompt
+                image_refs = req.ref_image_url
+
         # Last session use is above. Release before the upstream call so batch
         # image/preview jobs do not pin a pool connection while polling or downloading.
         user_id_for_upstream = int(getattr(current_user, "id", 0) or 0)
@@ -815,10 +857,10 @@ async def _run_generate_image(
 
         # Assuming generate_image returns {"url": "...", ...}
         result = await media_service.generate_image(
-            prompt=req.prompt, 
+            prompt=prompt_text, 
             negative_prompt=effective_negative_prompt,
             llm_config=runtime_llm_config,
-            reference_image_url=req.ref_image_url,
+            reference_image_url=image_refs,
             width=width,
             height=height,
             image_size=image_size,

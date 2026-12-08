@@ -277,3 +277,126 @@ def facing_how(script: str, cell: str, subject: str) -> str:
         if text not in kept:
             kept.append(text)
     return "".join(kept)
+
+
+# Look vectors of the four cells. Right is look × up, so 望西 puts north on 画面右.
+_LOOK = {"左上": (0.0, 1.0), "右上": (1.0, 0.0), "左下": (0.0, -1.0), "右下": (-1.0, 0.0)}
+_PLACE_LIMIT = 0.35
+_CAMERA_ROW = re.compile(r"四宫相机=([^\n。]+)")
+_EYE_METERS = re.compile(r"眼高=([0-9]+(?:\.[0-9]+)?)")
+
+
+def camera_eye_meters(opening: str) -> str:
+    """Eye height written on the planning camera row. Empty keeps Blender's own eye."""
+    found = _CAMERA_ROW.search(str(opening or ""))
+    if found is None:
+        return ""
+    eye = _EYE_METERS.search(found.group(1))
+    if eye is None:
+        return ""
+    try:
+        value = float(eye.group(1))
+    except ValueError:
+        return ""
+    if value < 0.8 or value > 6.0:
+        return ""
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def screen_place(east: float, north: float, cell: str, *, behind: bool = False) -> str:
+    """Cardinal screen words for one cell. 镜头后 is only the lens that already hid this mass."""
+    if behind:
+        return "镜头后"
+    look_east, look_north = _LOOK.get(cell, (0.0, 1.0))
+    right_east = look_north
+    right_north = -look_east
+    lateral = float(east) * right_east + float(north) * right_north
+    depth = float(east) * look_east + float(north) * look_north
+    side = "左右中线" if abs(lateral) < _PLACE_LIMIT else ("画面右" if lateral > 0 else "画面左")
+    far = "纵深中线" if abs(depth) < _PLACE_LIMIT else ("远离镜头" if depth > 0 else "靠近镜头")
+    return f"{side}，{far}"
+
+
+def _room_edges(rows: Sequence[Dict[str, Any]]) -> Optional[tuple]:
+    floors = [row for row in rows or [] if isinstance(row, dict) and str(row.get("kind") or "") == "floor"]
+    if not floors:
+        return None
+    floor = max(floors, key=lambda row: abs(_number(row, "along_east")) * abs(_number(row, "along_north")))
+    half_east = _number(floor, "along_east") / 2.0
+    half_north = _number(floor, "along_north") / 2.0
+    if half_east < 0.3 or half_north < 0.3:
+        return None
+    east = _number(floor, "east")
+    north = _number(floor, "north")
+    return east - half_east, east + half_east, north - half_north, north + half_north
+
+
+def lens_behind(row: Dict[str, Any], cell: str, edges: Optional[tuple]) -> bool:
+    """Same near-wall test the four Blender cameras use before they render."""
+    if edges is None:
+        return False
+    x0, x1, y0, y1 = edges
+    look_east, look_north = _LOOK.get(cell, (0.0, 1.0))
+    if abs(look_north) > 0.5:
+        near = y0 if look_north > 0.0 else y1
+        component = look_north
+        along = _number(row, "north")
+        reach = _number(row, "along_north") / 2.0
+        depth = max(y1 - y0, 0.6)
+    else:
+        near = x0 if look_east > 0.0 else x1
+        component = look_east
+        along = _number(row, "east")
+        reach = _number(row, "along_east") / 2.0
+        depth = max(x1 - x0, 0.6)
+    inward = (along - near) * component
+    return inward - reach < 0.85 and inward < depth * 0.42
+
+
+def _cell_phrase(row: Dict[str, Any], cell: str, edges: Optional[tuple]) -> str:
+    place = row.get("place")
+    if isinstance(place, dict):
+        exported = str(place.get(cell) or "").strip()
+        if exported:
+            return exported
+    try:
+        east = float(row.get("east") or 0)
+        north = float(row.get("north") or 0)
+    except (TypeError, ValueError):
+        return ""
+    return screen_place(east, north, cell, behind=lens_behind(row, cell, edges))
+
+
+def pose_reference_block(name: str, rows: Sequence[Dict[str, Any]], *, blender: bool) -> str:
+    """Screen placement for the quad skill. Meters stay out of the cells."""
+    edges = _room_edges(rows)
+    lines: List[str] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get("kind") or "")
+        subject = str(row.get("name") or "").strip()
+        if not subject or kind in _SKIP_KINDS:
+            continue
+        bits = [f"{cell}：{_cell_phrase(row, cell, edges)}" for cell in _CELL_ORDER]
+        bits = [bit for bit in bits if not bit.endswith("：")]
+        if len(bits) != len(_CELL_ORDER):
+            continue
+        face = str(row.get("face") or "").strip()
+        face_bit = f"朝向={face}。" if face in {"东", "南", "西", "北", "上"} else ""
+        lines.append(f"[@{subject}]：" + "。".join(bits) + "。" + face_bit)
+    title = str(name or "").strip() or "这一处"
+    if not lines:
+        return ""
+    source = "Blender 四台相机导出的画面位置" if blender else "开篇白模按四台相机量出的画面位置"
+    head = (
+        f"【主体位置朝向】{title}\n"
+        f"{source}。左上望北，右上望东，左下望南，右下望西。"
+        "每一格跟这一行，不再按原点重算。"
+        "镜头后只认这一行写了镜头后的格，这一格不画。"
+        "写了靠近镜头、远离镜头、左右中线或纵深中线的，这一格必须点名。"
+        "望南的北侧写靠近镜头。望西的左右只读右下，不把望东的画面左右抄过来。"
+        "格子里不写米，不写北东南西。\n"
+    )
+    return head + "\n".join(lines) + "\n【/主体位置朝向】"

@@ -180,6 +180,8 @@ def test_auto_host_grsai_object_maps_to_cloudflare_and_presigns(monkeypatch):
 
     monkeypatch.setattr(service, "_extract_managed_target", lambda url: (cloudflare, key))
     monkeypatch.setattr(service, "_pick_credential", lambda pool: (SimpleNamespace(access_key="ak", secret_key="sk"), None))
+    from app.services.oss_storage_service import _presign_url_cache
+    _presign_url_cache.clear()
 
     class FakeClient:
         def generate_presigned_url(self, op, Params, ExpiresIn):
@@ -193,6 +195,88 @@ def test_auto_host_grsai_object_maps_to_cloudflare_and_presigns(monkeypatch):
     signed = service.refresh_url(image_url)
     assert signed.startswith("https://acct.r2.cloudflarestorage.com/")
     assert "X-Amz-Signature=abc" in signed
+
+
+def test_refresh_url_reuses_presign_until_near_expiry(monkeypatch):
+    from app.services import oss_storage_service as oss_mod
+    from app.services.oss_storage_service import OSSStorageService
+
+    service = OSSStorageService()
+    cloudflare = SimpleNamespace(
+        provider="cloudflare",
+        endpoint="https://acct.r2.cloudflarestorage.com",
+        bucket="media",
+        public_base_url="https://cdn.example.com",
+        root_prefix="",
+        is_active=True,
+        presign_expires_seconds=3600,
+    )
+    key = "file/images/202611/3/presign-cache.png"
+    image_url = "https://auto/" + key
+    oss_mod._presign_url_cache.clear()
+    monkeypatch.setattr(service, "_extract_managed_target", lambda url: (cloudflare, key))
+    monkeypatch.setattr(
+        service,
+        "_pick_credential",
+        lambda pool: (SimpleNamespace(access_key="ak", secret_key="sk"), None),
+    )
+    clock = {"t": 1_700_000_000.0}
+    monkeypatch.setattr(oss_mod.time, "time", lambda: clock["t"])
+    calls = {"n": 0}
+
+    class FakeClient:
+        def generate_presigned_url(self, op, Params, ExpiresIn):
+            calls["n"] += 1
+            return f"https://acct.r2.cloudflarestorage.com/media/{key}?X-Amz-Signature=sig{calls['n']}"
+
+    monkeypatch.setattr(service, "_build_client", lambda pool, cred: FakeClient())
+    first = service.refresh_url(image_url)
+    second = service.refresh_url(image_url)
+    assert calls["n"] == 1
+    assert second == first
+
+    # 3600s URL is reused until the last 360s. Step past that and sign again.
+    clock["t"] += 3600 - 360 + 1
+    third = service.refresh_url(image_url)
+    assert calls["n"] == 2
+    assert third != first
+
+
+def test_plain_object_presign_is_reused(monkeypatch):
+    from app.services.oss_storage_service import OSSStorageService, _presign_url_cache
+
+    service = OSSStorageService()
+    cloudflare = SimpleNamespace(
+        provider="cloudflare",
+        endpoint="https://acct.r2.cloudflarestorage.com",
+        bucket="media",
+        public_base_url="",
+        root_prefix="",
+        is_active=True,
+        presign_expires_seconds=7 * 24 * 3600,
+    )
+    key = "202611/3/generated/abc.jpg"
+    image_url = "https://acct.r2.cloudflarestorage.com/media/" + key
+    _presign_url_cache.clear()
+    monkeypatch.setattr(service, "_extract_managed_target", lambda url: (cloudflare, key))
+    monkeypatch.setattr(
+        service,
+        "_pick_credential",
+        lambda pool: (SimpleNamespace(access_key="ak", secret_key="sk"), None),
+    )
+    calls = {"n": 0}
+
+    class FakeClient:
+        def generate_presigned_url(self, op, Params, ExpiresIn):
+            calls["n"] += 1
+            assert ExpiresIn == 7 * 24 * 3600
+            return f"https://acct.r2.cloudflarestorage.com/media/{key}?X-Amz-Signature=once"
+
+    monkeypatch.setattr(service, "_build_client", lambda pool, cred: FakeClient())
+    first = service.refresh_url(image_url)
+    second = service.refresh_url(image_url)
+    assert calls["n"] == 1
+    assert second == first
 
 
 def test_path_style_r2_grsai_url_is_durable_oss_not_temp():

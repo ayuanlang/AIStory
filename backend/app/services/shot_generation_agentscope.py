@@ -613,6 +613,7 @@ async def generate_shots_content(
     context: str = "ai_generate_shots",
     on_event: EventCallback = None,
     before_attempt: Optional[Callable[..., Any]] = None,
+    image_urls: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Draft with shot_generation.md, then optionally AgentScope-polish Video CN."""
     await _emit(on_event, {
@@ -633,6 +634,7 @@ async def generate_shots_content(
         user_input,
         system_prompt,
         llm_config,
+        image_urls=list(image_urls or []) or None,
         response_validator=response_validator,
         before_attempt=before_attempt,
         validation_repair=_repair_shot_return,

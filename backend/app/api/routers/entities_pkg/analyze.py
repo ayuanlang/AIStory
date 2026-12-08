@@ -236,7 +236,7 @@ def _build_entity_analysis_format_contract(entity: Any, category: str) -> str:
         common
         + "衍生环境 generation_prompt_cn 格式（强制，截取放大；第一刀只切割，不写几何/楼底）：\n"
         "- §A（仅 logic）：所属主环境= + 四宫度数=左上0度｜右上90度｜左下180度｜右下270度 + 截取宫格（左上0度/右上90度/左下180度/右下270度，与 N 同核）；禁写开篇拓扑/楼底。主环境资产已存在时，用正则匹配其 `四宫度数=` 后按该行度数裁切对应宫格。\n"
-        "- anchor_description（强制）：不另选。照抄程序已从现场编排写入的 `简要特征=`，只留本角看得见的面。每条只写名称和所在可见面，闭集=正面|左侧面|右侧面。画外、对向壁、机位后面的主体整条删掉，禁止写成（机位后不可见）再留下。180度望南时北壁在镜头后面，北向落地窗、北向全景窗不进简要特征，即使这间房有这面窗、旧描点写过它。按这张图实际看得见的那一面核，图里没有的面不补。没有这串时才写该角正面最多 3 个简要主体名，并标（正面）。禁止整体环境锚点、禁止挂靠锚点、禁止背景=/画左=/画右=/画外=。\n"
+        "- anchor_description（强制）：不另选。照抄程序已写入的描点，只列环境整体说明（如高端办公室）和望向壁、中部实体的名称。不得出现镜后主体，不得出现左右侧壁，不得出现（正面）（左侧面）（右侧面）等特征。180度望南时北壁在镜头后面，北向落地窗、北向全景窗不进描点，即使这间房有这面窗、旧描点写过它。没有这串时才写环境整体说明和该角望向壁、中部的名称。禁止背景=/画左=/画右=/画外=，禁止把镜后主体写成（机位后不可见）再留下。\n"
         "- §B 第一刀：开头先写几何裁切，再写索引。参考图是一张2×2四宫格，正中一条横线和一条竖线分成四格。只保留该格，并写明半幅：左上=左半且上半（横向0%到50%、纵向0%到50%），右上=右半且上半（横向50%到100%、纵向0%到50%），左下=左半且下半（横向0%到50%、纵向50%到100%），右下=右半且下半（横向50%到100%、纵向50%到100%）。另外三格整块删除，成稿不得再看见这三格。留下的一格铺满16:9，四边贴满。格内原样放大，禁止重画。紧跟英文：Crop only the {top-left|top-right|bottom-left|bottom-right} quadrant. Discard the other three quadrants completely. Scale that single quadrant to fill the entire 16:9 frame edge to edge. Do not redraw. 然后才写所属主环境={名}。angle_key={名}|{N}。四宫度数=左上0度｜右上90度｜左下180度｜右下270度。截取宫格={左上0度|右上90度|左下180度|右下270度}。机位=望向={正北|正东|正南|正西}｜远锚={该向后景最远可见主体}｜禁以画外主体定位。禁止重写桌椅朝向、左右对调、扇区换边。远锚和焦距只用来核对这一格，禁止按这些名字重画，禁止把四格留在同一张图里。只切割，不要改画。成稿是单张镜头，不得留下横线、竖线、宫格边框、格标、角标、十字拼缝。\n"
         "- §B 衍生主环境：衍生主环境={名}。被依赖主环境={被依赖主环境名}。参考图是该主环境已经生成的四格拼图。在这张四格拼图上，对同一主体的相关内容四格一起改。状态Delta={状态Delta}。未写入状态Delta的实体保持参考图原样。不要拆成单格，不要另造房间。visual_dependencies 必须且仅能 [\"ENV:[被依赖主环境名]\"]。\n"
         "- 依赖图（最高；对应必须准确）：第一刀视角衍生 visual_dependencies 必须且仅能 [\"ENV:[所属主环境名]\"]。由状态合成的角度行只切割衍生主环境，必须且仅能 [\"ENV:[衍生主环境名]\"]。禁止按角度各自叠加状态。禁止 CHAR/PROP/海报/他主。对应参考图未就绪不得当无参考文生。\n"
@@ -347,7 +347,7 @@ Output MUST be a valid JSON object matching this structure EXACTLY:
     anchor_placeholder = (
         "3-5 English anchor phrases"
         if is_main_env
-        else "简要特征=主体名（正面|左侧面|右侧面）"
+        else "高端办公室，望向壁名称，中部实体名称"
     )
     deps_rule = (
         "visual_dependencies must be [] and type=BaselineDefinition, unless this is a floor-split style-dependent main environment: then type=StyleReference and visual_dependencies=[\"ENV:[风格父主环境名]\"] (another main ENV only; still write a full independent four-direction prompt)."
@@ -1663,10 +1663,11 @@ async def generate_entity_layout(
         layout_messages,
         layout_script_from_model_text,
         layout_script_gaps,
+        script_from_opening,
     )
     from app.services.script_analysis_flow.environment_layout_blender import (
         LayoutRenderError,
-        render_white_model,
+        render_layout_bundle,
     )
 
     logger.info("generate_entity_layout start entity_id=%s", entity_id)
@@ -1682,81 +1683,102 @@ async def generate_entity_layout(
     if not str(opening or "").strip():
         raise HTTPException(status_code=400, detail="没有开篇，不能生成布局。")
 
-    llm_config, selected_dropdown_id, _, _ = _resolve_script_analysis_dropdown_llm_config(
-        db,
-        current_user.id,
-        "script_analysis",
-        system_api_id,
-        context="environment_layout",
-    )
-    api_provider = str(llm_config.get("provider") or "").strip() or None
-    api_model = str(llm_config.get("model") or "").strip() or None
-    api_api_key = str(llm_config.get("api_key") or "").strip() or None
-    api_base_url = str(llm_config.get("base_url") or "").strip() or None
-    raw_api_config = llm_config.get("config")
-    api_config = dict(raw_api_config) if isinstance(raw_api_config, dict) else {}
-    if not api_provider or not api_model:
-        raise HTTPException(status_code=400, detail="剧本分析的模型下拉没有可用模型。")
-    messages = layout_messages(opening)
-    logger.info("environment_layout prompt=%s", str(messages[0].get("content") or "")[:80])
-    call_config = {
-        "provider": api_provider,
-        "api_key": api_api_key,
-        "base_url": api_base_url,
-        "model": api_model,
-        "config": {
-            **api_config,
-            "__resolved_user_id": current_user.id,
-            "__resolved_user_name": current_user.username,
-            "__resolved_project_id": entity.project_id,
-            "__resolved_action": "环境布局",
-            "__selected_system_api_id": selected_dropdown_id,
-        },
-    }
+    direct_script = ""
+    try:
+        direct_script = script_from_opening(opening)
+    except LayoutError:
+        direct_script = ""
+
     current_user_id = int(getattr(current_user, "id", 0) or 0)
     project_id = int(getattr(entity, "project_id", 0) or 0)
-    reservation_tx = None
     reservation_tx_id: Optional[int] = None
-    if billing_service.is_token_pricing(db, "analysis_character", api_provider, api_model):
-        est = billing_service.estimate_reserve_tokens_from_messages(messages)
-        est_input = int(est.get("input_tokens", 0) or 0)
-        est_output = int(math.ceil(float(est_input) * billing_service.RESERVE_OUTPUT_RATIO)) if est_input > 0 else 0
-        reservation_tx = billing_service.reserve_credits(
+    api_provider = None
+    api_model = None
+    usage: dict = {}
+    llm_response: dict = {}
+
+    call_config: dict = {}
+    if not direct_script:
+        llm_config, selected_dropdown_id, _, _ = _resolve_script_analysis_dropdown_llm_config(
             db,
             current_user.id,
-            "analysis_character",
-            api_provider,
-            api_model,
-            {
-                "item": "environment_layout",
-                "estimation_method": "prompt_tokens_ratio",
-                "estimated_output_ratio": billing_service.RESERVE_OUTPUT_RATIO,
-                "input_tokens": est_input,
-                "output_tokens": est_output,
-                "total_tokens": int(est_input + est_output),
-            },
+            "script_analysis",
+            system_api_id,
+            context="environment_layout",
         )
-        try:
-            reservation_tx_id = int(getattr(reservation_tx, "id", 0) or 0) or None
-        except Exception:
-            reservation_tx_id = None
-    else:
-        cost = billing_service.estimate_cost(db, "analysis_character", api_provider, api_model)
-        billing_service.check_can_proceed(current_user, cost)
+        api_provider = str(llm_config.get("provider") or "").strip() or None
+        api_model = str(llm_config.get("model") or "").strip() or None
+        api_api_key = str(llm_config.get("api_key") or "").strip() or None
+        api_base_url = str(llm_config.get("base_url") or "").strip() or None
+        raw_api_config = llm_config.get("config")
+        api_config = dict(raw_api_config) if isinstance(raw_api_config, dict) else {}
+        if not api_provider or not api_model:
+            raise HTTPException(status_code=400, detail="剧本分析的模型下拉没有可用模型。")
+        messages = layout_messages(opening)
+        logger.info("environment_layout prompt=%s", str(messages[0].get("content") or "")[:80])
+        call_config = {
+            "provider": api_provider,
+            "api_key": api_api_key,
+            "base_url": api_base_url,
+            "model": api_model,
+            "config": {
+                **api_config,
+                "__resolved_user_id": current_user.id,
+                "__resolved_user_name": current_user.username,
+                "__resolved_project_id": entity.project_id,
+                "__resolved_action": "环境布局",
+                "__selected_system_api_id": selected_dropdown_id,
+            },
+        }
+        reservation_tx = None
+        if billing_service.is_token_pricing(db, "analysis_character", api_provider, api_model):
+            est = billing_service.estimate_reserve_tokens_from_messages(messages)
+            est_input = int(est.get("input_tokens", 0) or 0)
+            est_output = int(math.ceil(float(est_input) * billing_service.RESERVE_OUTPUT_RATIO)) if est_input > 0 else 0
+            reservation_tx = billing_service.reserve_credits(
+                db,
+                current_user.id,
+                "analysis_character",
+                api_provider,
+                api_model,
+                {
+                    "item": "environment_layout",
+                    "estimation_method": "prompt_tokens_ratio",
+                    "estimated_output_ratio": billing_service.RESERVE_OUTPUT_RATIO,
+                    "input_tokens": est_input,
+                    "output_tokens": est_output,
+                    "total_tokens": int(est_input + est_output),
+                },
+            )
+            try:
+                reservation_tx_id = int(getattr(reservation_tx, "id", 0) or 0) or None
+            except Exception:
+                reservation_tx_id = None
+        else:
+            cost = billing_service.estimate_cost(db, "analysis_character", api_provider, api_model)
+            billing_service.check_can_proceed(current_user, cost)
 
-    _release_db_connection(db, "environment_layout_llm_call")
-    reservation_tx = None
+        _release_db_connection(db, "environment_layout_llm_call")
+        reservation_tx = None
+    else:
+        _release_db_connection(db, "environment_layout_direct")
 
     try:
-        llm_response = await llm_service.chat_completion_with_fallback(messages, call_config)
-        result_content = str((llm_response or {}).get("content", "") or "")
-        usage = (llm_response or {}).get("usage", {}) if isinstance(llm_response, dict) else {}
+        if direct_script:
+            script = direct_script
+            boxes, _layout_meta = boxes_from_layout_script(script)
+        else:
+            llm_response = await llm_service.chat_completion_with_fallback(messages, call_config)
+            result_content = str((llm_response or {}).get("content", "") or "")
+            usage = (llm_response or {}).get("usage", {}) if isinstance(llm_response, dict) else {}
         def _read_layout(content: str):
             script_text, layout_boxes = layout_script_from_model_text(content)
             gap = layout_script_gaps(opening, layout_boxes)
             if gap:
                 raise LayoutError(gap)
-            script_text = apply_screens(apply_facing(script_text, opening), opening)
+            from app.services.script_analysis_flow.environment_layout_job import apply_asset_shapes
+
+            script_text = apply_asset_shapes(apply_screens(apply_facing(script_text, opening), opening))
             layout_boxes, _meta = boxes_from_layout_script(script_text)
             return script_text, layout_boxes
 
@@ -1772,21 +1794,24 @@ async def generate_entity_layout(
                         except Exception:
                             pass
 
-        try:
-            script, boxes = _read_layout(result_content)
-        except LayoutError as first_error:
-            retry = await llm_service.chat_completion_with_fallback(
-                layout_messages(opening, str(first_error)),
-                call_config,
-            )
-            _merge_usage(retry)
+        if not direct_script:
             try:
-                script, boxes = _read_layout(str((retry or {}).get("content", "") or ""))
-            except LayoutError as retry_error:
-                raise HTTPException(status_code=422, detail=str(retry_error)) from retry_error
+                script, boxes = _read_layout(result_content)
+            except LayoutError as first_error:
+                retry = await llm_service.chat_completion_with_fallback(
+                    layout_messages(opening, str(first_error)),
+                    call_config,
+                )
+                _merge_usage(retry)
+                try:
+                    script, boxes = _read_layout(str((retry or {}).get("content", "") or ""))
+                except LayoutError as retry_error:
+                    raise HTTPException(status_code=422, detail=str(retry_error)) from retry_error
         try:
-            binary = render_white_model(script)
+            binary, plate_binary, control_binary, line_binary = render_layout_bundle(script)
         except LayoutRenderError as render_error:
+            if direct_script:
+                raise
             tail = " ".join(str(render_error).split())[:500]
             logger.warning(
                 "environment_layout blender failed, revising entity_id=%s error=%s",
@@ -1802,7 +1827,7 @@ async def generate_entity_layout(
                 script, boxes = _read_layout(str((revised or {}).get("content", "") or ""))
             except LayoutError as retry_error:
                 raise HTTPException(status_code=422, detail=str(retry_error)) from retry_error
-            binary = render_white_model(script)
+            binary, plate_binary, control_binary, line_binary = render_layout_bundle(script)
         count = len(boxes)
         box_records = layout_box_records(boxes)
 
@@ -1837,37 +1862,62 @@ async def generate_entity_layout(
             url = f"{external}{relative}" if external else relative
 
         attrs = dict(entity.custom_attributes) if isinstance(entity.custom_attributes, dict) else {}
+        from app.services.script_analysis_flow.layout_style_control import mark_style_paint
+
+        if not plate_binary:
+            raise LayoutRenderError("布局板没有生成。")
+        if not control_binary:
+            raise LayoutRenderError("明暗轮廓没有生成。")
+        if not line_binary:
+            raise LayoutRenderError("线稿四宫没有生成。")
+        from app.services.script_analysis_flow.environment_layout_job import _upload_layout_bytes
+
         attrs["layout_image_url"] = url
         attrs["layout_boxes"] = box_records
+        attrs["layout_plate_url"] = _upload_layout_bytes(plate_binary, user_id)
+        attrs["layout_control_url"] = _upload_layout_bytes(control_binary, user_id)
+        attrs["layout_line_url"] = _upload_layout_bytes(line_binary, user_id)
+        if str(script or "").strip():
+            attrs["layout_script"] = str(script).strip()
+        from app.services.script_analysis_flow.environment_quad_facing import opening_digest
+
+        attrs["layout_opening_digest"] = opening_digest(opening)
+        mark_style_paint(attrs)
         entity.custom_attributes = attrs
         flag_modified(entity, "custom_attributes")
         db.commit()
         db.refresh(entity)
-        billing_details = _build_standard_billing_details(
-            item="environment_layout",
-            usage_payload=usage if isinstance(usage, dict) else None,
-            extra_details={
-                "entity_id": entity_id,
-                "project_id": project_id,
-                "request_scope": "environment_layout",
-                "box_count": count,
-            },
-            routing_payload=llm_response if isinstance(llm_response, dict) else None,
+        if api_provider and api_model:
+            billing_details = _build_standard_billing_details(
+                item="environment_layout",
+                usage_payload=usage if isinstance(usage, dict) else None,
+                extra_details={
+                    "entity_id": entity_id,
+                    "project_id": project_id,
+                    "request_scope": "environment_layout",
+                    "box_count": count,
+                },
+                routing_payload=llm_response if isinstance(llm_response, dict) else None,
+            )
+            _finalize_model_invocation_billing(
+                db=db,
+                current_user=current_user,
+                task_type="analysis_character",
+                provider=api_provider,
+                model=api_model,
+                reservation_tx=None,
+                reservation_tx_id=reservation_tx_id,
+                item="environment_layout",
+                usage_payload=usage if isinstance(usage, dict) else None,
+                extra_details=billing_details,
+                routing_payload=llm_response if isinstance(llm_response, dict) else None,
+            )
+        logger.info(
+            "generate_entity_layout done entity_id=%s boxes=%s plate_bytes=%s",
+            entity_id,
+            count,
+            len(plate_binary),
         )
-        _finalize_model_invocation_billing(
-            db=db,
-            current_user=current_user,
-            task_type="analysis_character",
-            provider=api_provider,
-            model=api_model,
-            reservation_tx=None,
-            reservation_tx_id=reservation_tx_id,
-            item="environment_layout",
-            usage_payload=usage if isinstance(usage, dict) else None,
-            extra_details=billing_details,
-            routing_payload=llm_response if isinstance(llm_response, dict) else None,
-        )
-        logger.info("generate_entity_layout done entity_id=%s boxes=%s", entity_id, count)
         return {
             "image_url": url,
             "box_count": count,
@@ -1892,3 +1942,320 @@ async def generate_entity_layout(
         logger.error("Environment layout failed: %s", exc, exc_info=True)
         _cancel_reservation_quietly(db, reservation_tx_id, str(exc))
         raise HTTPException(status_code=500, detail="布局生成失败，开篇没有改动。") from exc
+
+
+@router.post("/entities/{entity_id}/layout/line")
+def ensure_entity_layout_line(
+    entity_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the line sheet the image call receives, making it from the contour when needed."""
+    from app.services.script_analysis_flow.environment_consistency import is_environment_entity
+    from app.services.script_analysis_flow.layout_style_control import ensure_layout_line
+
+    entity = db.query(Entity).filter(Entity.id == entity_id, _active_entity_clause()).first()
+    if not entity:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    _require_project_access(db, entity.project_id, current_user)
+    if not is_environment_entity(entity):
+        raise HTTPException(status_code=400, detail="查看白模只用于环境。")
+    url = ensure_layout_line(entity, db, int(getattr(current_user, "id", 0) or 0))
+    attrs = dict(entity.custom_attributes) if isinstance(entity.custom_attributes, dict) else {}
+    if not url:
+        url = str(attrs.get("layout_line_url") or attrs.get("layout_control_url") or attrs.get("layout_image_url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="还没有白模。")
+    return {"image_url": url, "custom_attributes": attrs}
+
+
+class EnvironmentCameraBody(BaseModel):
+    instruction: str = ""
+
+
+@router.post("/entities/{entity_id}/layout/camera")
+async def adjust_entity_layout_camera(
+    entity_id: int,
+    payload: EnvironmentCameraBody,
+    system_api_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Move the camera from the layout plate and the user's request, then render one clay frame.
+
+    The room script stays. The painted clean plate stays. Image generation is a later call.
+    """
+    import json
+    import math
+    import os
+    import uuid
+
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.core.config import settings
+    from app.services.oss_storage_service import oss_storage_service
+    from app.services.script_analysis_flow.camera_adjust import (
+        CameraAdjustError,
+        boxes_brief,
+        camera_messages,
+        camera_paint_prompt,
+        format_camera_script,
+        parse_camera_script,
+    )
+    from app.services.script_analysis_flow.environment_consistency import (
+        derived_view_angle,
+        find_owning_main_environment,
+        is_derived_environment_entity,
+        is_environment_entity,
+        is_main_environment_entity,
+        remote_vision_image_link,
+    )
+    from app.services.script_analysis_flow.environment_layout import (
+        boxes_from_layout_script,
+        layout_box_records,
+    )
+    from app.services.script_analysis_flow.environment_layout_blender import (
+        LayoutRenderError,
+        render_white_model,
+    )
+    from app.services.script_analysis_flow.environment_layout_job import _upload_layout_bytes
+
+    instruction = str(getattr(payload, "instruction", "") or "").strip()
+    if not instruction:
+        raise HTTPException(status_code=400, detail="没有相机要求。")
+    entity = db.query(Entity).filter(Entity.id == entity_id, _active_entity_clause()).first()
+    if not entity:
+        raise HTTPException(status_code=404, detail="Entity not found")
+    _require_project_access(db, entity.project_id, current_user)
+    if not is_environment_entity(entity):
+        raise HTTPException(status_code=400, detail="调整相机只用于环境。")
+    derived = is_derived_environment_entity(entity) or not is_main_environment_entity(entity)
+    source = entity
+    if derived:
+        source = find_owning_main_environment(db, entity)
+        if source is None:
+            raise HTTPException(status_code=400, detail="找不到所属主环境。先给那一处生成白模。")
+    source_attrs = dict(source.custom_attributes) if isinstance(source.custom_attributes, dict) else {}
+    script = str(source_attrs.get("layout_script") or "").strip()
+    plate_url = str(source_attrs.get("layout_plate_url") or "").strip()
+    if not script or not plate_url:
+        missing = "还没有布局板。先给所属主环境生成白模。" if derived else "还没有布局板。先生成白模。"
+        raise HTTPException(status_code=400, detail=missing)
+    attrs = source_attrs
+    records = attrs.get("layout_boxes")
+    if isinstance(records, str) and records.strip():
+        try:
+            records = json.loads(records)
+        except json.JSONDecodeError:
+            records = []
+    if not isinstance(records, list) or not records:
+        boxes, _meta = boxes_from_layout_script(script)
+        records = layout_box_records(boxes)
+    brief = boxes_brief(records)
+    refreshed = _refresh_managed_media_url(plate_url, db)
+    vision = remote_vision_image_link(refreshed or plate_url)
+    facing = ""
+    if derived:
+        angle = derived_view_angle(entity)
+        if angle in (0, 90, 180, 270):
+            facing = f"这一处当前是{angle}度。0望北，90望东，180望南，270望西。从这一向改相机。"
+
+    llm_config, selected_dropdown_id, _, _ = _resolve_script_analysis_dropdown_llm_config(
+        db,
+        current_user.id,
+        "script_analysis",
+        system_api_id,
+        context="environment_camera_adjust",
+    )
+    api_provider = str(llm_config.get("provider") or "").strip() or None
+    api_model = str(llm_config.get("model") or "").strip() or None
+    if not api_provider or not api_model:
+        raise HTTPException(status_code=400, detail="剧本分析的模型下拉没有可用模型。")
+    messages = camera_messages(instruction, brief, vision, facing)
+    call_config = {
+        "provider": api_provider,
+        "api_key": str(llm_config.get("api_key") or "").strip() or None,
+        "base_url": str(llm_config.get("base_url") or "").strip() or None,
+        "model": api_model,
+        "config": {
+            **(dict(llm_config.get("config")) if isinstance(llm_config.get("config"), dict) else {}),
+            "__resolved_user_id": current_user.id,
+            "__resolved_user_name": current_user.username,
+            "__resolved_project_id": entity.project_id,
+            "__resolved_action": "调整环境相机",
+            "__selected_system_api_id": selected_dropdown_id,
+        },
+    }
+    reservation_tx_id = None
+    if billing_service.is_token_pricing(db, "analysis_character", api_provider, api_model):
+        est = billing_service.estimate_reserve_tokens_from_messages(messages)
+        est_input = int(est.get("input_tokens", 0) or 0) + (2000 if vision else 0)
+        est_output = int(math.ceil(float(est_input) * billing_service.RESERVE_OUTPUT_RATIO)) if est_input > 0 else 0
+        reservation_tx = billing_service.reserve_credits(
+            db,
+            current_user.id,
+            "analysis_character",
+            api_provider,
+            api_model,
+            {
+                "item": "environment_camera_adjust",
+                "estimation_method": "prompt_tokens_ratio",
+                "estimated_output_ratio": billing_service.RESERVE_OUTPUT_RATIO,
+                "input_tokens": est_input,
+                "output_tokens": est_output,
+                "total_tokens": int(est_input + est_output),
+            },
+        )
+        try:
+            reservation_tx_id = int(getattr(reservation_tx, "id", 0) or 0) or None
+        except Exception:
+            reservation_tx_id = None
+    else:
+        cost = billing_service.estimate_cost(db, "analysis_character", api_provider, api_model)
+        billing_service.check_can_proceed(current_user, cost)
+    current_user_id = int(getattr(current_user, "id", 0) or 0)
+    project_id = int(getattr(entity, "project_id", 0) or 0)
+    _release_db_connection(db, "environment_camera_adjust_llm")
+
+    usage: dict = {}
+    llm_response: dict = {}
+
+    def _merge_usage(response):
+        nonlocal usage, llm_response
+        llm_response = response
+        retry_usage = (response or {}).get("usage", {}) if isinstance(response, dict) else {}
+        if isinstance(retry_usage, dict):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"):
+                if key in retry_usage:
+                    try:
+                        usage[key] = int(usage.get(key, 0) or 0) + int(retry_usage.get(key, 0) or 0)
+                    except Exception:
+                        pass
+
+    def _read_camera(content: str):
+        return parse_camera_script(content)
+
+    try:
+        llm_response = await llm_service.chat_completion_with_fallback(messages, call_config)
+        result_content = str((llm_response or {}).get("content", "") or "")
+        usage = (llm_response or {}).get("usage", {}) if isinstance(llm_response, dict) else {}
+        try:
+            camera = _read_camera(result_content)
+        except CameraAdjustError as first_error:
+            retry = await llm_service.chat_completion_with_fallback(
+                camera_messages(instruction + "\n上一份没有通过：" + str(first_error), brief, vision, facing),
+                call_config,
+            )
+            _merge_usage(retry)
+            try:
+                camera = _read_camera(str((retry or {}).get("content", "") or ""))
+            except CameraAdjustError as retry_error:
+                raise HTTPException(status_code=422, detail=str(retry_error)) from retry_error
+        try:
+            binary = render_white_model(script, view="adjust", shot=camera)
+        except LayoutRenderError as render_error:
+            tail = " ".join(str(render_error).split())[:500]
+            revised = await llm_service.chat_completion_with_fallback(
+                camera_messages(instruction + "\n上一架相机渲染失败：" + tail + "。把相机移到具的外面再写。", brief, vision, facing),
+                call_config,
+            )
+            _merge_usage(revised)
+            try:
+                camera = _read_camera(str((revised or {}).get("content", "") or ""))
+            except CameraAdjustError as retry_error:
+                raise HTTPException(status_code=422, detail=str(retry_error)) from retry_error
+            binary = render_white_model(script, view="adjust", shot=camera)
+        if not binary:
+            raise LayoutRenderError("调整白模没有生成。")
+
+        entity = db.query(Entity).filter(Entity.id == entity_id, _active_entity_clause()).first()
+        if not entity:
+            raise HTTPException(status_code=404, detail="Entity not found")
+        if current_user_id > 0:
+            reloaded_user = db.query(User).filter(User.id == current_user_id).first()
+            if reloaded_user is not None:
+                current_user = reloaded_user
+        user_id = int(getattr(current_user, "id", 0) or 0)
+        try:
+            url = _upload_layout_bytes(binary, user_id)
+        except Exception:
+            filename = f"env_camera_{uuid.uuid4().hex[:16]}.png"
+            uploaded = oss_storage_service.upload_bytes(
+                binary,
+                user_id=user_id,
+                filename=filename,
+                content_type="image/png",
+                category="generated",
+                cache_control="public, max-age=31536000",
+            )
+            url = str((uploaded or {}).get("url") or "").strip()
+            if not url:
+                user_dir = os.path.join(settings.UPLOAD_DIR, str(user_id))
+                if not os.path.isabs(user_dir):
+                    user_dir = os.path.abspath(user_dir)
+                os.makedirs(user_dir, exist_ok=True)
+                with open(os.path.join(user_dir, filename), "wb") as handle:
+                    handle.write(binary)
+                relative = f"/uploads/{user_id}/{filename}"
+                external = str(getattr(settings, "RENDER_EXTERNAL_URL", "") or "").rstrip("/")
+                url = f"{external}{relative}" if external else relative
+        if not url:
+            raise LayoutRenderError("调整白模没有生成。")
+        attrs = dict(entity.custom_attributes) if isinstance(entity.custom_attributes, dict) else {}
+        written = format_camera_script(camera)
+        attrs["layout_adjust_url"] = url
+        attrs["layout_adjust_script"] = written
+        attrs["layout_adjust_camera"] = camera
+        entity.custom_attributes = attrs
+        flag_modified(entity, "custom_attributes")
+        db.commit()
+        db.refresh(entity)
+        billing_details = _build_standard_billing_details(
+            item="environment_camera_adjust",
+            usage_payload=usage if isinstance(usage, dict) else None,
+            extra_details={
+                "entity_id": entity_id,
+                "project_id": project_id,
+                "request_scope": "environment_camera_adjust",
+            },
+            routing_payload=llm_response if isinstance(llm_response, dict) else None,
+        )
+        _finalize_model_invocation_billing(
+            db=db,
+            current_user=current_user,
+            task_type="analysis_character",
+            provider=api_provider,
+            model=api_model,
+            reservation_tx=None,
+            reservation_tx_id=reservation_tx_id,
+            item="environment_camera_adjust",
+            usage_payload=usage if isinstance(usage, dict) else None,
+            extra_details=billing_details,
+            routing_payload=llm_response if isinstance(llm_response, dict) else None,
+        )
+        return {
+            "image_url": url,
+            "plate_url": str(getattr(entity, "image_url", "") or "").strip(),
+            "camera": camera,
+            "script": written,
+            "paint_prompt": camera_paint_prompt(instruction, derived=derived),
+            "entity_id": int(entity.id),
+            "custom_attributes": attrs,
+        }
+    except CameraAdjustError as exc:
+        _cancel_reservation_quietly(db, reservation_tx_id, str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LayoutRenderError as exc:
+        _cancel_reservation_quietly(db, reservation_tx_id, str(exc))
+        tail = " ".join(str(exc).split())[:180]
+        detail = "调整白模没有生成。"
+        if tail:
+            detail = f"{detail} {tail}"
+        raise HTTPException(status_code=500, detail=detail) from exc
+    except HTTPException as exc:
+        _cancel_reservation_quietly(db, reservation_tx_id, str(exc.detail))
+        raise
+    except Exception as exc:
+        logger.error("Environment camera adjust failed: %s", exc, exc_info=True)
+        _cancel_reservation_quietly(db, reservation_tx_id, str(exc))
+        raise HTTPException(status_code=500, detail="调整相机失败，布局板没有改动。") from exc

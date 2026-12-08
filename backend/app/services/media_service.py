@@ -3981,6 +3981,19 @@ class MediaGenerationService:
         # User preference: non-vip defaults to 2k preset.
         return "2048x2048", True
 
+    def _align_grsai_gpt_image_reference_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep gpt-image-2 references on the draw endpoint.
+
+        The server reads reference images from urls. Moving that list to images
+        and posting /v1/api/generate leaves the reference out of the body the
+        server actually reads. Pixel size belongs in aspectRatio.
+        """
+        next_payload = dict(payload or {})
+        size_value = str(next_payload.pop("size", "") or "").strip()
+        if size_value:
+            next_payload["aspectRatio"] = size_value
+        return next_payload
+
     def _resolve_openai_compatible_image_size(
         self,
         model: Any,
@@ -9343,6 +9356,31 @@ class MediaGenerationService:
             pass
         return payload
 
+    def _emit_grsai_provider_payload(self, tool_conf, *, endpoint, payload, gen_type):
+        """Write the body about to be posted so the queue log is that body, not the inbound request."""
+        callback = tool_conf.get("_provider_payload_callback") if isinstance(tool_conf, dict) else None
+        if not callable(callback) or not isinstance(payload, dict):
+            return
+        try:
+            snapshot = _strip_base64_from_log(payload)
+            callback(
+                {
+                    "provider": "grsai",
+                    "type": gen_type,
+                    "method": "POST",
+                    "url": endpoint,
+                    "model": snapshot.get("model") if isinstance(snapshot, dict) else None,
+                    "payload": snapshot,
+                    "final_submit": True,
+                }
+            )
+        except Exception as callback_err:
+            logger.warning(
+                "[Grsai] provider payload callback failed | type=%s error=%s",
+                gen_type,
+                callback_err,
+            )
+
     async def _handle_grsai_generation(self, gen_type, prompt, config, ref_image=None, last_frame_url=None, duration=5, aspect_ratio=None, negative_prompt: Optional[str] = None, image_size: Optional[str] = None):
         trace_id = None
         prompt = self._merge_negative_prompt(prompt, negative_prompt)
@@ -9579,27 +9617,42 @@ class MediaGenerationService:
             else:
                 payload["size"] = res_str
             
-            # Create a log-friendly copy of the payload to hide base64 content
-            log_payload = _strip_base64_from_log(payload)
-
             result_base = endpoint.split("/v1/")[0] if "/v1/" in endpoint else base_url
             result_url = f"{result_base}/v1/draw/result"
+            poll_method = "POST"
+            # Reference images stay in urls on this draw endpoint. The server
+            # does not read an images field here.
+            if is_gpt_image_2_family and payload.get("urls"):
+                payload = self._align_grsai_gpt_image_reference_payload(payload)
+                logger.info(
+                    "[GrsaiTrace][%s] image-to-image route | endpoint=%s urls=%s aspectRatio=%s",
+                    trace_id,
+                    endpoint,
+                    len(payload.get("urls") or []),
+                    payload.get("aspectRatio"),
+                )
+
+            # Create a log-friendly copy of the payload to hide base64 content
+            log_payload = _strip_base64_from_log(payload)
+            ref_values = payload.get("urls")
+            ref_values = ref_values if isinstance(ref_values, list) else []
 
             _debug_log(f"[Grsai] Submitting Payload: {_format_payload_for_log(log_payload)}")
             payload_bytes = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-            inline_ref_bytes = sum(self._data_uri_image_size_bytes(item) or 0 for item in (payload.get("urls") or []))
+            inline_ref_bytes = sum(self._data_uri_image_size_bytes(item) or 0 for item in ref_values)
             logger.info(
                 "[GrsaiTrace][%s] image submit prepared | endpoint=%s result_url=%s has_refs=%s refs_count=%s callback_enabled=%s payload_keys=%s payload_bytes=%s inline_ref_bytes=%s",
                 trace_id,
                 endpoint,
                 result_url,
-                bool(payload.get("urls")),
-                len(payload.get("urls") or []),
-                bool(callback_url and callback_url != "-1"),
+                bool(ref_values),
+                len(ref_values),
+                bool(callback_url and callback_url != "-1") and callback_enabled,
                 sorted(list(payload.keys())),
                 payload_bytes,
                 inline_ref_bytes,
             )
+            self._emit_grsai_provider_payload(tool_conf, endpoint=endpoint, payload=payload, gen_type="image")
             return await self._submit_and_poll_grsai(
                 endpoint,
                 payload,
@@ -9613,6 +9666,7 @@ class MediaGenerationService:
                 callback_enabled=callback_enabled,
                 callback_ticket=callback_ticket,
                 callback_url=callback_url,
+                poll_method=poll_method,
             )
 
         # Video. Every Grsai video model uses the minimax-h3 route:
@@ -9756,6 +9810,7 @@ class MediaGenerationService:
             bool(str(grsai_extra_headers.get("oss-path") or "").strip()),
             str(grsai_extra_headers.get("oss-path") or "").strip(),
         )
+        self._emit_grsai_provider_payload(tool_conf, endpoint=endpoint, payload=payload, gen_type="video")
         return await self._submit_and_poll_grsai(
             endpoint,
             payload,

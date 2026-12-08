@@ -231,6 +231,14 @@ async def execute_ai_generate_shots(
                 persist_scene_no or "",
                 len(storyboard_spec),
             )
+        clay_note = str(getattr(req, "clay_reference", None) or "").strip()
+        clay_urls = [
+            str(url).strip()
+            for url in (getattr(req, "reference_image_urls", None) or [])
+            if str(url or "").strip()
+        ]
+        if clay_note:
+            user_input = f"{clay_note}\n\n{user_input}"
 
         logger.info(f"[ai_generate_shots] system_prompt_len={len(system_prompt)}")
         logger.info(f"[ai_generate_shots] user_input_len={len(user_input)}")
@@ -344,6 +352,7 @@ async def execute_ai_generate_shots(
             user_input,
             system_prompt,
             llm_config,
+            image_urls=clay_urls,
             response_validator=_build_ai_shots_response_validator(
                 context="ai_generate_shots",
                 scene_id=scene_id,

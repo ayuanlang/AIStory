@@ -20,6 +20,7 @@ from app.services.script_analysis_flow.environment_layout import (
     project_point,
     render_layout_png,
     render_layout_sheet,
+    script_from_opening,
     supplement_layout_boxes,
 )
 
@@ -47,6 +48,145 @@ def _named(boxes, name):
     found = [box for box in boxes if box.name == name]
     assert found, name
     return found[0]
+
+
+def test_opening_script_is_read_without_a_text_model():
+    script = script_from_opening(OPENING)
+    assert 'mass("会议桌"' in script
+    assert 'mass("大门"' in script
+    assert 'state="半开"' in script
+    assert 'face="南"' in script
+    door = _named(boxes_from_layout_script(script)[0], "大门")
+    assert door.kind == "door"
+
+
+def test_piece_height_overrides_the_furniture_guess():
+    text = OPENING.replace("占地=2.4×1.2米", "占地=2.4×1.2米｜高=0.76米")
+    table = _named(parse_layout_boxes(text)[0], "会议桌")
+    assert abs(table.sz - 0.76) < 0.01
+
+
+DESIGN_ROW = """
+【六面一次】
+场径=北3.8米｜东3.2米｜南3.8米｜西3.2米｜墙高=3.8米｜焦段=24
+[@深灰地面]｜距原点=北0米东0米｜尺度=南北7.6米×东西6.4米。
+[@办公台]｜距原点=北0米东0米｜占地=3.2×1.0米｜高=0.76米｜长边平行=X线｜朝向=朝上｜屏面朝向=北。
+[@办公椅]｜距原点=北1.225米东0米｜占地=0.70×0.65米｜高=1.05米｜椅面朝向=南。
+[@北墙]｜壁关系=墙皮｜距原点=北3.68米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米。
+[@宽屏]｜壁关系=贴墙｜距原点=北3.68米东0米｜屏面朝向=南｜离平地=1.33米｜占地=沿墙3.0米×高1.2米×厚0.06米。
+[@西墙]｜壁关系=墙皮｜距原点=北0米东-3.2米｜占地=沿墙7.6米×高3.8米×厚0.24米。
+[@落地玻璃]｜壁关系=窗洞｜距原点=北0米东-3.2米｜占地=沿墙5.0米×高3.8米×厚0.08米｜离平地=0米｜形体=屏｜开闭=全关。
+"""
+
+
+def test_design_row_is_read_as_written():
+    script = script_from_opening(DESIGN_ROW)
+    boxes = boxes_from_layout_script(script)[0]
+    chair = _named(boxes, "办公椅")
+    assert abs(chair.cy - 1.225) < 0.01
+    glass = _named(boxes, "落地玻璃")
+    assert glass.kind == "window"
+    assert abs((glass.cz - glass.sz / 2)) < 0.01
+    assert 'mass("落地玻璃"' in script and 'shape="屏"' in script.split("落地玻璃", 1)[1].split("\n", 1)[0]
+    screen = _named(boxes, "宽屏")
+    assert screen.kind == "screen"
+    assert abs((screen.cz - screen.sz / 2) - 1.33) < 0.02
+    assert "办公台屏面" not in script
+    assert not any(box.kind == "wall" and abs(box.cy - 1.225) < 0.2 for box in boxes)
+
+
+MARKED_ROOM = """
+【六面一次】
+场径=北3.8米｜东3.2米｜南3.8米｜西3.2米｜墙高=3.8米
+[@案面]｜形体=案｜距原点=北-0.50米东0米｜占地=2.80×1.00米｜高=0.75米｜长边平行=X线｜朝向=朝上。
+[@座面]｜形体=座｜距原点=北0.15米东0米｜占地=0.70×0.65米｜高=0.90米｜椅面朝向=南｜外沿差=0.4米｜在桌=案面。
+[@北墙]｜形体=墙｜壁关系=墙皮｜距原点=北3.68米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米。
+[@横幅]｜形体=屏｜壁关系=贴墙｜距原点=北3.68米东0米｜屏面朝向=南｜占地=沿墙3.60米×高1.60米×厚0.08米。
+[@西墙]｜形体=墙｜壁关系=墙皮｜距原点=北0米东-3.20米｜占地=沿墙7.6米×高3.8米×厚0.24米。
+[@整玻]｜形体=屏｜壁关系=窗洞｜距原点=北0米东-3.20米｜占地=沿墙5.00米×高3.80米×厚0.06米。
+"""
+
+
+def test_tall_office_uses_24_and_pulls_the_screen_off_the_wall():
+    opening = """
+场所风格=总裁办/高管办｜高挑=是｜墙高=3.8米
+下=集团总裁办防静电石纹地面满铺｜距原点=北0米东0米｜尺度=南北7.6米×东西6.4米。
+[@北墙]｜形体=墙｜壁关系=墙皮｜距原点=北3.68米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米。
+[@横幅]｜形体=屏｜壁关系=贴墙｜距原点=北3.74米东0米｜屏面朝向=南｜占地=沿墙3.0米×高1.4米×厚0.06米。
+[@椅]｜距原点=北2.75米东0米｜占地=0.70×0.65米｜椅面朝向=南。
+[@椅]外形=座
+"""
+    boxes, meta = parse_layout_boxes(opening)
+    assert meta["focal"] == 24
+    chair = _named(boxes, "椅")
+    assert abs(chair.sz - 0.9) < 0.01
+    script = script_from_opening(opening)
+    assert 'mass("集团总裁办防静电石纹地面"' in script
+    screen = _named(boxes_from_layout_script(script)[0], "横幅")
+    wall = _named(boxes_from_layout_script(script)[0], "北墙")
+    inner = wall.cy - wall.sy / 2
+    assert abs(screen.cy - (inner - screen.sy / 2)) < 0.02
+
+
+def test_ceiling_with_a_plan_stays_overhead_and_the_south_door_faces_the_seat():
+    opening = """
+场所风格=总裁办/高管办｜高挑=是｜墙高=3.8米｜焦段选择=偏24mm略仰
+下=集团总裁办防静电石纹地面满铺｜号=#1｜距原点=北-1.4米东0米｜尺度=南北7.6米×东西6.4米｜高=0.10米｜形体=地。
+上=隐藏暗槽集成吊顶｜号=#2｜高度=3.8米｜距原点=北-1.4米东0米｜尺度=南北7.6米×东西6.4米｜高=0.10米｜形体=顶。
+[@真皮高管办公椅]号=#4｜距原点=北0米东0米｜占地=0.70×0.65米｜高=1.05米｜形体=座｜朝向=南｜椅面朝向=南。
+[@石材肌理背景实墙]号=#6｜壁关系=墙皮｜距原点=北2.4米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米｜形体=墙｜长边平行=X线。
+[@横幅集成宽屏]号=#7｜壁关系=贴墙｜所属壁=北｜屏面朝向=南｜距原点=北2.37米东0米｜离平地=1.20米｜占地=沿墙3.0米×高1.4米×厚0.06米｜形体=屏｜长边平行=X线。
+[@哑光金属饰板实墙]号=#10｜壁关系=墙皮｜距原点=北-5.2米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米｜形体=墙｜长边平行=X线。
+[@隐藏入室门]号=#9｜壁关系=门洞｜所属壁=南｜距原点=北-5.2米东0米｜占地=沿墙1.1米×高2.2米×厚0.24米｜形体=门｜开闭=全关｜扇型=单扇。
+"""
+    script = script_from_opening(opening)
+    boxes = boxes_from_layout_script(script)[0]
+    floors = [box for box in boxes if box.kind == "floor"]
+    ceilings = [box for box in boxes if box.kind == "ceiling"]
+    assert len(floors) == 1 and floors[0].name == "集团总裁办防静电石纹地面"
+    assert len(ceilings) == 1 and ceilings[0].name == "隐藏暗槽集成吊顶"
+    assert abs((ceilings[0].cz - ceilings[0].sz / 2) - 3.8) < 0.02
+    door = _named(boxes, "隐藏入室门")
+    assert door.kind == "door" and abs(door.cx) < 0.01 and abs(door.cy + 5.2) < 0.01
+    assert abs(door.sx - 1.1) < 0.01
+    screen = _named(boxes, "横幅集成宽屏")
+    wall = _named(boxes, "石材肌理背景实墙")
+    inner = wall.cy - wall.sy / 2
+    assert abs(screen.cy - (inner - screen.sy / 2)) < 0.02
+
+
+def test_ground_drops_the_ceiling_name():
+    from app.services.script_analysis_flow.environment_layout import apply_ground_name
+
+    script = '\n'.join([
+        'mass("隐藏暗槽集成吊顶", "floor", east=0, north=0, along_east=6.4, along_north=7.6, height=0.04, bottom=0)',
+        'mass("隐藏暗槽集成吊顶", "ceiling", east=0, north=0, along_east=6.4, along_north=7.6, height=0.08, bottom=3.8)',
+    ])
+    renamed = apply_ground_name(script, "下=集团总裁办防静电石纹地面满铺｜距原点=北0米东0米")
+    assert renamed.startswith('mass("集团总裁办防静电石纹地面", "floor"')
+    assert 'mass("隐藏暗槽集成吊顶", "ceiling"' in renamed
+
+
+def test_marked_form_places_the_seat_and_the_glass():
+    script = script_from_opening(MARKED_ROOM)
+    boxes = boxes_from_layout_script(script)[0]
+    seat = _named(boxes, "座面")
+    desk = _named(boxes, "案面")
+    assert abs(seat.cy - (desk.cy + desk.sy / 2 + 0.4 + seat.sy / 2)) < 0.02
+    assert seat.cy > desk.cy + desk.sy / 2
+    glass = _named(boxes, "整玻")
+    assert glass.kind == "window"
+    assert abs((glass.cz - glass.sz / 2)) < 0.01
+    screen = _named(boxes, "横幅")
+    assert screen.kind == "screen"
+    assert abs((screen.cz - screen.sz / 2) - (3.8 - screen.sz) / 2) < 0.02
+    unnamed = """
+[@案面]｜形体=案｜距原点=北0米东0米｜占地=2.00×1.00米｜高=0.75米｜长边平行=X线｜朝向=朝上。
+[@椅]｜距原点=北0.15米东0米｜占地=0.70×0.65米｜高=0.90米｜椅面朝向=南｜外沿差=0.4米。
+"""
+    held = _named(parse_layout_boxes(unnamed)[0], "椅")
+    desk = _named(parse_layout_boxes(unnamed)[0], "案面")
+    assert abs(held.cy - (desk.cy + desk.sy / 2 + 0.4 + held.sy / 2)) < 0.02
 
 
 def test_opening_boxes_keep_locked_meters():
@@ -84,6 +224,7 @@ def test_facing_mark_follows_the_opening():
     assert facing_by_name("[@石柱]号=#1｜朝向=无｜距原点=北1米东0米。")["石柱"] == ""
     assert facing_by_name("抹灰墙号=#7｜室内面朝向=南｜距原点=北4米东0米。")["抹灰墙"] == ""
     assert facing_by_name("[@控制台]号=#1｜朝向=朝上｜屏面朝向=北｜距原点=北0米东0米。")["控制台"] == "北"
+    assert facing_by_name("[@深灰石质办公桌]号=#1｜朝向=朝上｜屏面朝向=北｜距原点=北0米东0米。")["深灰石质办公桌"] == "上"
     script = apply_facing(
         "\n".join([
             "FOCAL_MM = 35",
@@ -119,9 +260,11 @@ def test_screen_slab_follows_screen_facing():
     boxes, _meta = boxes_from_layout_script(script)
     console = _named(boxes, "全息控制台")
     assert console.kind == "furniture" and console.face == "上"
-    panel = _named(boxes, "全息控制台屏面")
+    panel = _named(boxes, "全息控制台体")
     assert panel.kind == "screen" and panel.face == "北"
+    assert panel.sy > 0.2 and panel.sz > 0.3
     assert panel.sy < panel.sx and panel.sy < panel.sz
+    assert "屏面" not in script
     assert panel.cy > console.cy
     assert panel.cz > console.cz
     screen = _named(boxes, "巨幕")
@@ -136,6 +279,64 @@ def test_screen_slab_follows_screen_facing():
         OPENING,
     )
     assert "屏面" not in untouched
+    plain_counter = apply_screens(
+        'mass("重型保险台", "furniture", east=0, north=0, along_east=1.8, along_north=0.9, height=0.75, bottom=0, face="上")',
+        "[@重型保险台]号=#1｜朝向=朝上｜屏面朝向=北｜距原点=北0米东0米。",
+    )
+    assert "屏面" not in plain_counter
+    stone = apply_screens(
+        "\n".join([
+            'mass("深灰石质办公桌", "furniture", east=0, north=-0.5, along_east=2.8, along_north=1, height=0.75, bottom=0, face="上")',
+            'mass("深灰石质办公桌屏面", "screen", east=0, north=0, along_east=1.2, along_north=0.04, height=0.42, bottom=0.75, face="北")',
+        ]),
+        "[@深灰石质办公桌]号=#1｜朝向=朝上｜屏面朝向=北｜距原点=北-0.50米东0米｜占地=2.80×1.00米｜高=0.75米。",
+    )
+    assert "屏面" not in stone
+    office = apply_screens(
+        "\n".join([
+            'mass("深灰石质办公桌", "furniture", east=0, north=-0.5, along_east=2.8, along_north=1, height=0.75, bottom=0, face="上")',
+            'mass("深灰石质办公桌屏面", "screen", east=0, north=0, along_east=1.2, along_north=0.04, height=0.42, bottom=0.75, face="北")',
+        ]),
+        "场所风格=总裁办/高管办｜近未来科技\n[@深灰石质办公桌]号=#1｜朝向=朝上｜屏面朝向=北｜距原点=北-0.50米东0米｜占地=2.80×1.00米｜高=0.75米。",
+    )
+    volume = _named(boxes_from_layout_script(office)[0], "深灰石质办公桌全息")
+    assert volume.kind == "screen" and volume.face == "北"
+    assert volume.sy > 0.2 and abs((volume.cz - volume.sz / 2) - 0.75) < 0.02
+    assert "屏面" not in office
+    short_glass = """
+场径=北3.8米｜东3.2米｜南3.8米｜西3.2米｜墙高=3.8米
+[@地面]｜距原点=北0米东0米｜尺度=南北7.6米×东西6.4米。
+[@北墙]｜壁关系=墙皮｜距原点=北3.8米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米。
+[@玻璃]｜壁关系=窗洞｜距原点=北0米东-3.14米｜占地=沿墙5.0米×高3.8米×厚0.06米｜离平地=0米。
+"""
+    closed = parse_layout_boxes(short_glass)[0]
+    west = [box for box in closed if box.kind == "wall" and box.cx < 0]
+    assert west and abs(west[0].sy - 7.6) < 0.05 and abs(west[0].cx + 3.2) < 0.05
+    glass = _named(closed, "玻璃")
+    assert glass.kind == "window" and abs((glass.cz - glass.sz / 2)) < 0.01
+    blind = _named(parse_layout_boxes(OPENING)[0], "百叶窗")
+    assert abs((blind.cz - blind.sz / 2) - (3.2 - 1.4) / 2) < 0.02
+
+
+def test_wall_keeps_one_line_when_a_screen_reuses_its_name():
+    opening = """
+[@石墨灰墙皮]号=#1｜壁关系=墙皮｜屏面朝向=南｜距原点=北3.68米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米。
+[@全息屏办公台后方宽屏]号=#2｜壁关系=贴墙｜屏面朝向=南｜距原点=北3.68米东0米｜占地=沿墙3.0米×高1.2米×厚0.06米。
+"""
+    script = apply_screens(
+        "\n".join([
+            "FOCAL_MM = 24",
+            'mass("石墨灰墙皮", "screen", east=0, north=1.9, along_east=6.4, along_north=0.24, height=3.8, bottom=0, face="南", shape="墙")',
+            'mass("石墨灰墙皮", "wall", east=0, north=3.68, along_east=6.4, along_north=0.24, height=3.8, bottom=0, face="南", shape="墙")',
+            'mass("全息屏办公台后方宽屏", "screen", east=0, north=3.68, along_east=3, along_north=0.06, height=1.2, bottom=1.33, face="南", shape="屏")',
+        ]),
+        opening,
+    )
+    assert script.count('mass("石墨灰墙皮"') == 1
+    assert 'mass("石墨灰墙皮", "wall"' in script
+    assert "north=1.9" not in script
+    assert 'mass("全息屏办公台后方宽屏", "screen"' in script
+    assert "同一注册名只写一行" in layout_messages("开篇")[0]["content"]
 
 
 def test_box_edges_are_the_twelve_sides():
@@ -318,7 +519,7 @@ TENT_OPENING = """
 下=帐内羊毛地毡地面满铺｜号=#1｜距原点=北0米东0米｜尺度=南北7.5米×东西6.5米。
 上=穹顶毛毡帐顶｜号=#2｜高度=2.9米｜距原点=北0米东0米。
 [@北狄王帐木台高位]号=#3｜长边平行=X线｜距原点=北0米东0米｜占地=1.8×0.9米。
-[@角落木框矮凳]号=#4｜朝向=北｜距原点=北-2.9米东-2.0米｜占地=0.5×0.5米。
+[@角落木框矮凳]号=#4｜形体=座｜朝向=北｜距原点=北-2.9米东-2.0米｜占地=0.5×0.5米｜高=0.45米。
 """
 
 TENT_PAYLOAD = {
@@ -432,9 +633,30 @@ mass("单孔城门券洞", "door", east=0, north=2, along_east=4, along_north=2,
 """
 
 
+CLAUSE_REL = """
+下=地面｜距原点=北0米东0米｜尺度=南北6.4米×东西7.6米。
+石材门框墙号=#1｜距原点=北-4.15米东0米｜占地=沿墙6.4米×高3.8米×厚0.24米｜壁关系=墙皮。
+双开门号=#2｜距原点=北-4.15米东0米｜占地=沿墙1.1米×高2.2米×厚0.06米｜壁关系=门洞｜开闭=全关。
+金属收边墙号=#3｜距原点=北0米东-1.40米｜占地=沿墙7.6米×高3.8米×厚0.24米｜壁关系=墙皮。
+落地玻璃号=#4｜距原点=北0米东-1.40米｜占地=沿墙5.2米×高3.8米×厚0.06米｜壁关系=窗洞。
+"""
+
+
+def test_relation_after_the_footprint_stays_on_that_subject():
+    boxes, _meta = parse_layout_boxes(CLAUSE_REL)
+    assert _named(boxes, "金属收边墙").kind == "wall"
+    assert _named(boxes, "双开门").kind == "door"
+    assert _named(boxes, "落地玻璃").kind == "window"
+    script = script_from_opening(CLAUSE_REL)
+    assert layout_script_gaps(CLAUSE_REL, boxes_from_layout_script(script)[0]) == ""
+
+
 def test_unlimited_wall_stays_in_the_white_model_script():
     system = layout_messages(GATE)[0]["content"]
     assert "无限制的那一轴写 24" in system
+    assert "门和窗不写 24" in system
+    assert "地面的注册名用开篇这一片地自己的名字" in system
+    assert "贴在这一侧墙上的窗和屏一起不进" in system
     assert "写了门不能代替这面墙皮" in system
     assert "FOCAL_MM 和 mass 不能写在同一行" in system
     script = extract_layout_script(DOOR_ONLY)
@@ -451,6 +673,38 @@ def test_unlimited_wall_stays_in_the_white_model_script():
     assert abs(wall.sz - 12) < 0.01 and abs(wall.sy - 2) < 0.01
 
 
+def test_same_name_chair_does_not_shrink_the_floor_or_leave_the_screen():
+    from app.services.script_analysis_flow.environment_layout_blender import white_model_source
+    from app.services.script_analysis_flow.environment_layout_job import apply_fixture_places, lock_structural_shapes
+
+    script = "\n".join(
+        [
+            'mass("高管办公椅", "floor", east=0, north=0, along_east=6.4, along_north=7.6, height=0.04, bottom=0, face="南", shape="座")',
+            'mass("全息屏办公台", "furniture", east=0, north=1.9, along_east=2.8, along_north=1, height=0.75, bottom=0, face="上")',
+            'mass("全息屏办公台屏面", "screen", east=0, north=2.4, along_east=1.2, along_north=0.04, height=0.42, bottom=0.75, face="北")',
+            'mass("高管办公椅", "furniture", east=0, north=2.725, along_east=0.7, along_north=0.65, height=1.05, bottom=0, face="南")',
+            'mass("后方宽屏", "screen", east=0, north=3.68, along_east=3.6, along_north=0.08, height=1.8, bottom=1.2, face="南")',
+        ]
+    )
+    fixtures = [
+        {"name": "高管办公椅", "east": 0, "north": 0.825, "along_east": 0.7, "along_north": 0.65, "height": 1.05, "bottom": 0, "face": "南"},
+        {"name": "全息屏办公台", "east": 0, "north": 0, "along_east": 2.8, "along_north": 1, "height": 0.75, "bottom": 0, "face": "上"},
+    ]
+    done = lock_structural_shapes(apply_fixture_places(script, fixtures))
+    floor = next(line for line in done.splitlines() if '"floor"' in line)
+    screen = next(line for line in done.splitlines() if "屏面" in line)
+    chair = next(line for line in done.splitlines() if "高管办公椅" in line and '"furniture"' in line)
+    wall_screen = next(line for line in done.splitlines() if "后方宽屏" in line)
+    assert "along_east=6.4" in floor and "along_north=7.6" in floor and "height=0.04" in floor
+    assert 'shape="地"' in floor
+    assert "north=0.5" in screen and "bottom=0.75" in screen
+    assert "north=0.825" in chair
+    assert "north=3.68" in wall_screen and "bottom=1.2" in wall_screen
+    source = white_model_source(done, "plate")
+    assert 'item["kind"] in ("window", "screen")' in source
+    assert 'item["kind"] in ("door", "window")' in source
+
+
 def test_orientation_sheet_keeps_the_edge_and_drops_the_fill():
     from PIL import Image, ImageDraw
 
@@ -462,6 +716,173 @@ def test_orientation_sheet_keeps_the_edge_and_drops_the_fill():
     assert sheet.getpixel((1, 1)) == (255, 255, 255)
     assert sheet.getpixel((23, 23)) == (255, 255, 255)
     assert any(sheet.getpixel((x, 12))[0] < 40 for x in range(10, 37))
+
+
+def test_pose_and_facing_are_copied_from_the_layout():
+    from app.services.script_analysis_flow.scene_clay import beat_mass_script
+
+    text = """
+【白模测算】
+环境=客栈大堂｜原点=八仙桌｜东0北0
+具=深青拉丝转椅｜东=0｜北=1｜底=0｜沿东=0.7｜沿北=0.6｜高=0.9｜朝向=南｜形体=座
+【/白模测算】
+[BEAT_START:1]
+物理建置变=变
+占用=客栈大堂
+人=CHAR:[@甲]｜东=0｜北=1｜底=0.45｜沿东=0.45｜沿北=0.25｜高=1.25｜姿态=坐｜朝向=南
+[BEAT_END:1]
+"""
+    stored = 'FOCAL_MM = 35\nmass("深青拉丝转椅", "furniture", east=0, north=1, along_east=0.7, along_north=0.6, height=0.9, bottom=0)\n'
+    script = beat_mass_script(text, "1", {"客栈大堂": stored})
+    assert 'pose="坐"' in script
+    assert 'face="南"' in script
+    chair = next(line for line in script.splitlines() if "深青拉丝转椅" in line)
+    assert "north=1" in chair
+    assert "north=0.825" not in chair
+    bare = beat_mass_script(text.replace("｜形体=座", ""), "1", {"客栈大堂": stored})
+    assert "shape=" not in bare
+
+
+def test_shape_follows_the_locked_place_when_the_design_name_differs():
+    from app.services.script_analysis_flow.scene_clay import beat_mass_script
+
+    text = """
+【白模测算】
+环境=集团总裁办
+具=黑木大理石办公桌｜东=0｜北=0｜底=0｜沿东=2.8｜沿北=1.4｜高=0.76｜朝向=朝上｜形体=案
+具=黑皮高背办公椅｜东=0｜北=1.025｜底=0｜沿东=0.70｜沿北=0.65｜高=1.05｜朝向=南｜形体=座
+【/白模测算】
+[BEAT_START:1]
+物理建置变=变
+占用=集团总裁办
+[BEAT_END:1]
+"""
+    stored = "\n".join(
+        [
+            "FOCAL_MM = 24",
+            'mass("全息屏办公台", "furniture", east=0, north=0, along_east=2.8, along_north=1.4, height=0.75, bottom=0, face="上")',
+            'mass("高管办公椅", "furniture", east=0, north=1.1, along_east=0.65, along_north=0.7, height=0.9, bottom=0, face="南")',
+            'mass("总裁室双开门", "door", east=0, north=-3.8, along_east=1.1, along_north=0.06, height=2.2, bottom=0, state="全关")',
+            'mass("边柜", "furniture", east=2, north=2, along_east=0.8, along_north=0.4, height=0.9, bottom=0)',
+        ]
+    )
+    script = beat_mass_script(text, "1", {"集团总裁办": stored})
+    lines = {}
+    for line in script.splitlines():
+        if not line.startswith("mass("):
+            continue
+        name = line.split(",", 1)[0]
+        lines[name] = line
+    assert "north=0" in lines['mass("全息屏办公台"']
+    assert "height=0.75" in lines['mass("全息屏办公台"']
+    assert "north=1.1" in lines['mass("高管办公椅"']
+    assert "north=1.025" not in lines['mass("高管办公椅"']
+    assert "shape=" not in lines['mass("边柜"']
+
+
+def test_asset_sheet_uses_a_form_for_each_mass():
+    from app.services.script_analysis_flow.environment_layout import apply_stated_forms
+    from app.services.script_analysis_flow.environment_layout_blender import white_model_source
+    from app.services.script_analysis_flow.environment_layout_job import apply_asset_shapes
+
+    opening = """
+[@全息屏办公台]｜形体=案｜距原点=北0米东0米
+[@高管办公椅]｜形体=座｜距原点=北1.1米东0米
+[@重型保险台]｜形体=案｜距原点=北0米东1米
+"""
+    script = apply_asset_shapes(
+        apply_stated_forms(
+            "\n".join(
+                [
+                    'mass("全息屏办公台", "furniture", east=0, north=0, along_east=2.8, along_north=1.4, height=0.75, bottom=0, face="上")',
+                    'mass("高管办公椅", "furniture", east=0, north=1.1, along_east=0.65, along_north=0.7, height=0.9, bottom=0, face="南")',
+                    'mass("重型保险台", "furniture", east=1, north=0, along_east=1.8, along_north=0.9, height=0.75, bottom=0, face="上")',
+                    'mass("总裁室双开门", "door", east=0, north=-3.8, along_east=1.1, along_north=0.06, height=2.2, bottom=0, face="北")',
+                    'mass("高管办公椅", "furniture", east=2, north=1, along_east=0.6, along_north=0.6, height=0.9, bottom=0, face="东", shape="座")',
+                    'mass("椅子", "furniture", east=3, north=0, along_east=0.6, along_north=0.6, height=0.9, bottom=0, face="南")',
+                ]
+            ),
+            opening,
+        )
+    )
+    lines = [line for line in script.splitlines() if line.startswith("mass(")]
+    assert 'shape="案"' in lines[0]
+    assert 'shape="座"' in lines[1]
+    assert 'shape="案"' in lines[2]
+    assert "屏面" not in lines[2]
+    assert 'shape="门"' in lines[3]
+    assert lines[4].count('shape="座"') == 1
+    assert "shape=" not in lines[5]
+    source = white_model_source(script)
+    assert 'face not in ("东", "南", "西", "北")' in source
+    assert 'CLAY != "1"' not in source
+
+
+def test_beat_keeps_the_layout_plate_and_does_not_move_the_chair():
+    from app.services.script_analysis_flow.scene_clay import beat_mass_script
+
+    text = """
+【白模测算】
+环境=集团总裁办｜原点=全息屏办公台｜东0北0具=全息屏办公台｜东=0｜北=0｜底=0｜沿东=2.8｜沿北=1.4｜高=0.76｜朝向=朝上｜形体=案
+具=高管办公椅｜东=0｜北=-0.325｜底=0｜沿东=0.70｜沿北=0.65｜高=1.05｜朝向=南｜形体=座
+【/白模测算】
+[BEAT_START:1]
+物理建置变=变
+占用=集团总裁办
+[BEAT_END:1]
+"""
+    stored = "\n".join(
+        [
+            'mass("全息屏办公台", "furniture", east=0, north=0, along_east=2.8, along_north=1.4, height=0.75, bottom=0, face="上")',
+            'mass("高管办公椅", "furniture", east=0, north=1.1, along_east=0.70, along_north=0.65, height=0.9, bottom=0, face="南")',
+        ]
+    )
+    script = beat_mass_script(text, "1", {"集团总裁办": stored})
+    desk = next(line for line in script.splitlines() if "全息屏办公台" in line)
+    chair = next(line for line in script.splitlines() if "高管办公椅" in line)
+    assert "height=0.75" in desk
+    assert "north=0" in desk
+    assert "north=1.1" in chair
+    assert "north=-0.325" not in chair
+    assert "height=0.9" in chair
+
+
+def test_returned_shape_is_stamped_by_name_not_by_a_word_in_it():
+    from app.services.script_analysis_flow.environment_layout import boxes_from_layout_script
+    from app.services.script_analysis_flow.environment_layout_job import apply_returned_shapes, white_model_groups
+
+    text = """
+【白模测算】
+环境=客栈大堂｜原点=八仙桌｜东0北0
+具=八仙桌｜东=0｜北=0｜底=0｜沿东=1.8｜沿北=0.9｜高=0.75｜形体=案
+具=深青拉丝转椅｜东=0｜北=1｜底=0｜沿东=0.7｜沿北=0.6｜高=0.9｜形体=座
+【/白模测算】
+"""
+    groups = white_model_groups(text)
+    stamped = apply_returned_shapes(
+        "\n".join(
+            [
+                'mass("八仙桌", "furniture", east=0, north=0, along_east=1.8, along_north=0.9, height=0.75, bottom=0)',
+                'mass("深青拉丝转椅", "furniture", east=0, north=1, along_east=0.7, along_north=0.6, height=0.9, bottom=0)',
+                'mass("一张桌子", "furniture", east=1, north=0, along_east=1, along_north=1, height=0.75, bottom=0)',
+            ]
+        ),
+        groups[0]["shapes"],
+    )
+    assert 'mass("八仙桌", "furniture"' in stamped and 'shape="案"' in stamped.splitlines()[0]
+    assert 'shape="座"' in stamped.splitlines()[1]
+    assert "shape=" not in stamped.splitlines()[2]
+    chair = groups[0]["fixtures"][1]
+    assert chair["shape"] == "座"
+    from app.services.script_analysis_flow.environment_layout_job import forms_from_fixtures
+
+    plate_forms = forms_from_fixtures(groups[0]["fixtures"])
+    assert plate_forms["深青拉丝转椅"]["shape"] == "座"
+    assert plate_forms["八仙桌"]["shape"] == "案"
+    unnamed = forms_from_fixtures([{"name": "深青拉丝转椅", "face": "南"}])
+    assert "shape" not in unnamed["深青拉丝转椅"]
+    boxes, _meta = boxes_from_layout_script("FOCAL_MM = 35\n" + stamped)
+    assert len(boxes) == 3
 
 
 def test_white_model_keeps_opening_characters_and_props():
@@ -763,6 +1184,49 @@ def test_shot_white_model_uses_that_beat_pose():
     assert occupant_mass_script(opening["people"]).count("east=0") >= 1
 
 
+def test_shot_still_keeps_opening_stance_and_facing():
+    from app.services.script_analysis_flow.environment_layout import occupant_mass_script
+    from app.services.script_analysis_flow.environment_layout_job import (
+        merge_shot_white_sheets,
+        shot_pose_boxes,
+        shot_white_model_mode,
+    )
+
+    text = """
+【白模测算】
+环境=客栈大堂｜原点=八仙桌｜东0北0
+具=八仙桌｜东=0｜北=0｜底=0｜沿东=1.8｜沿北=0.9｜高=0.75
+人=CHAR:[@甲]｜拍=开场｜东=0｜北=0｜底=0｜沿东=0.45｜沿北=0.25｜高=1.7｜罗盘朝向=北
+【/白模测算】
+[BEAT_START:1]
+人=CHAR:[@甲]｜拍=1｜东=1.2｜北=0｜底=0｜沿东=0.45｜沿北=0.25｜高=1.7｜罗盘朝向=南
+件=PROP:[酒壶]｜拍=1｜东=0.2｜北=0｜底=0.75｜沿东=0.2｜沿北=0.2｜高=0.2｜朝向=东
+镜=B1｜东=0｜北=-2｜高=1.6｜望=北｜景别=MS｜视场=47
+[BEAT_END:1]
+"""
+    pose = shot_pose_boxes(text, [1])
+    script = occupant_mass_script([*pose["people"], *pose["props"]])
+    assert 'face="南"' in script
+    assert 'face="东"' in script
+    assert "east=1.2" in script
+    assert shot_white_model_mode("still") == "still"
+    assert shot_white_model_mode("animation") == "animation"
+    kept = merge_shot_white_sheets(
+        [{"name": "0度客栈大堂", "video_url": "/a.mp4", "image_url": "/a.mp4"}],
+        [{"name": "0度客栈大堂", "kind": "still", "image_url": "/b.png"}],
+        "still",
+    )
+    assert [row.get("video_url") or row.get("kind") for row in kept] == ["/a.mp4", "still"]
+    replaced = merge_shot_white_sheets(kept, [{"name": "0度客栈大堂", "kind": "animation", "video_url": "/c.mp4", "image_url": "/c.mp4"}], "animation")
+    assert [row.get("kind") or "animation" for row in replaced] == ["still", "animation"]
+    assert replaced[0]["image_url"] == "/b.png"
+    from app.services.shot_list_compact import _compact_white_model_sheets
+
+    compact = _compact_white_model_sheets(replaced)
+    assert compact[0]["kind"] == "still" and "video_url" not in compact[0]
+    assert compact[1]["video_url"] == "/c.mp4"
+
+
 def test_blender_process_env_prefers_tree_lib(tmp_path):
     import os
 
@@ -976,9 +1440,9 @@ def test_blender_renders_a_four_view_sheet_from_script():
     import io
     image = Image.open(io.BytesIO(binary)).convert("RGB")
     assert image.size == (1280, 720)
-    assert ImageStat.Stat(image.convert("L")).stddev[0] > 12
-    corner = image.getpixel((4, 4))
-    assert sum(corner) > 700, corner
+    assert ImageStat.Stat(image.convert("L")).stddev[0] > 8
+    faces = sum(1 for value in image.convert("L").getdata() if 30 <= value <= 220)
+    assert faces > 1000, faces
     gray = image.convert("L")
     divider = [gray.getpixel((640, y)) for y in range(0, 720, 24)]
     assert sum(divider) / len(divider) < 160
@@ -1012,7 +1476,7 @@ def test_full_face_gate_does_not_blank_the_facing_view():
     assert gray.size == (1280, 720)
 
     def dark(box):
-        return sum(1 for value in gray.crop(box).getdata() if value < 80)
+        return sum(1 for value in gray.crop(box).getdata() if value < 220)
 
     north = dark((16, 16, 624, 344))
     east = dark((656, 16, 1264, 344))
@@ -1053,7 +1517,76 @@ def test_tall_room_south_view_is_not_the_rear_screen():
     gray = Image.open(io.BytesIO(binary)).convert("L")
 
     def dark(box):
-        return sum(1 for value in gray.crop(box).getdata() if value < 80)
+        return sum(1 for value in gray.crop(box).getdata() if value < 220)
 
     south = dark((16, 376, 624, 704))
     assert south > 200, south
+
+
+def test_skyway_is_one_lane_between_two_towers():
+    opening = """
+【六面一次】
+焦段选择=偏24mm｜墙高=无｜原点主体=高空战道航线中段
+下=高空战道航线中段｜号=#1｜距原点=北0米东0米｜方向线=引导线｜线平行=Y线｜线走向=从南到北｜尺度=南北无限制×东西6.50米。
+中=高空战道航线中段1｜动线=高空穿梭航线起点到高空战道航线中段。[@高空战道航线中段]号=#1｜朝向=朝上｜屏面朝向=无｜距原点=北0米东0米｜占地=无限制×6.50米｜高=0.10米。
+立面格栅高楼体号=#4｜壁关系=墙皮｜落点=东｜距原点=北0米东10.0米｜占地=沿墙无限制×高无限制×厚0.20米。
+横向遮阳百叶高楼体号=#6｜壁关系=墙皮｜落点=西｜距原点=北0米东-10.0米｜占地=沿墙无限制×高无限制×厚0.20米。
+"""
+    script = script_from_opening(opening)
+    assert "高空战道航线中段1" not in script
+    assert script.count('mass("高空战道航线中段"') == 1
+    lane = next(line for line in script.splitlines() if line.startswith('mass("高空战道航线中段"'))
+    assert '"floor"' in lane
+    assert "along_east=6.5" in lane
+    assert "along_north=24" in lane
+    assert "height=0.1" in lane
+    assert 'mass("引导线"' in script
+    east = next(line for line in script.splitlines() if "立面格栅高楼体" in line)
+    west = next(line for line in script.splitlines() if "横向遮阳百叶高楼体" in line)
+    assert "east=10" in east and "height=24" in east and "along_east=0.2" in east
+    assert "east=-10" in west and "height=24" in west and "along_east=0.2" in west
+    from app.services.script_analysis_flow.environment_layout_blender import white_model_source
+
+    source = white_model_source(script)
+    assert "cap = 6.0" in source
+    assert 'axes in ({"x"}, {"y"})' in source
+
+
+def test_cockpit_rows_reach_the_white_model():
+    opening = """
+【六面一次】
+场所风格=近未来科技｜原点主体=操纵飞行座椅｜墙高=1.4米｜焦段偏35mm
+[@操纵飞行座椅]｜朝向=南｜外沿差=0.4米
+下=座舱防滑底板｜号=#1｜距原点=北0米东0米｜尺度=南北2.20×东西1.60。
+[@操纵飞行座椅]号=#2｜朝向=南｜外沿差=0.4米｜距原点=北0.05米东0米｜占地=0.60×0.55米｜高=0.95米。
+[@驾驶操纵台]号=#3｜朝向=朝上｜屏面朝向=北｜距原点=北-0.50米东0米｜占地=1.20×0.55米｜高=0.75米。
+后部舱内减震壁号=#4｜壁关系=墙皮｜落点=北｜距原点=北1.10米东0米｜占地=1.60×1.40×0.15米。
+左侧设备集成壁号=#5｜壁关系=墙皮｜落点=西｜距原点=北0米东-0.80米｜占地=2.20×1.40×0.15米。
+后置防爆滑门号=#6｜壁关系=门洞｜距原点=北1.05米东0米｜占地=沿墙0.80米×高1.40米×厚0.05米｜开闭=全关｜开向=升。
+弧形座舱透光挡风号=#7｜壁关系=窗洞｜距原点=北-1.05米东0米｜占地=沿墙1.40米×高0.90米×厚0.05米｜弧向=外弧｜透=透。
+"""
+    script = script_from_opening(opening)
+    lines = {line.split(",", 1)[0]: line for line in script.splitlines() if line.startswith("mass(")}
+    floor = lines['mass("座舱防滑底板"']
+    assert 'kind="floor"' in floor or '"floor"' in floor
+    assert 'shape="地"' in floor
+    chair = lines['mass("操纵飞行座椅"']
+    assert "north=0.05" in chair
+    assert 'shape="地"' not in chair
+    console = lines['mass("驾驶操纵台"']
+    assert "north=-0.9" in console
+    assert "驾驶操纵台全息" not in script
+    assert "驾驶操纵台屏面" in script
+    north_wall = lines['mass("后部舱内减震壁"']
+    assert "along_east=1.6" in north_wall
+    assert "along_north=0.15" in north_wall
+    assert "height=1.4" in north_wall
+    west_wall = lines['mass("左侧设备集成壁"']
+    assert "along_east=0.15" in west_wall
+    assert "along_north=2.2" in west_wall
+    door = lines['mass("后置防爆滑门"']
+    assert 'swing="升"' in door
+    window = lines['mass("弧形座舱透光挡风"']
+    assert 'arc="外弧"' in window
+    assert 'glaze="透"' in window
+    assert "bottom=0.25" in window

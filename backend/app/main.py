@@ -700,6 +700,19 @@ async def lifespan(app: FastAPI):
         if should_run_post_init:
             asyncio.create_task(asyncio.to_thread(_bootstrap_db_post_init))
         logger.info("Application startup: DB bootstrap complete")
+        try:
+            from app.db.session import SessionLocal
+            from app.services.script_analysis_flow import fail_pipeline_nodes_orphaned_by_restart
+            from app.services.task_manager import fail_orphaned_async_tasks
+
+            fail_orphaned_async_tasks()
+            orphan_db = SessionLocal()
+            try:
+                fail_pipeline_nodes_orphaned_by_restart(orphan_db)
+            finally:
+                orphan_db.close()
+        except Exception as exc:
+            logger.warning("Startup orphan-task sweep failed: %s", exc)
     else:
         logger.warning("RUN_DB_BOOTSTRAP_ON_START is disabled; skipping startup DB bootstrap")
     if _RUN_GENERATION_QUEUE_WORKER_ON_START:

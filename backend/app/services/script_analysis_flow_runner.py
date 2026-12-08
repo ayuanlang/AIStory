@@ -22,6 +22,7 @@ from app.services.credit_error import (
     is_insufficient_credits_error,
 )
 from app.services.endpoint_misc import _build_scene_analysis_blocking_failure_detail
+from app.services.db_session_utils import _snapshot_user_principal
 from app.services.project_access import _require_project_access
 from app.services.scene_ai_shots_batch import _start_scene_ai_shots_batch_for_episode
 from app.services.soft_delete import _active_entity_clause, _active_episode_clause
@@ -681,7 +682,14 @@ def collect_complete_asset_design_items(
             rows, closed = _closed_objects_in_array(body, key)
             arrays_closed[key] = closed
             found[key] = [row for row in rows if _asset_item_ready(row, quad=quad)]
-    if isinstance(subjects_json, dict):
+    # A cut-off four-grid reply can still be salvaged into a named prompt. That
+    # tail is not a finished item; only objects whose braces already closed count.
+    accept_salvage = True
+    if quad:
+        from app.services.script_analysis_flow.derived_env_ingest import quad_response_cut_off
+
+        accept_salvage = not quad_response_cut_off(text)
+    if isinstance(subjects_json, dict) and accept_salvage:
         for key in scan_keys:
             seen = {_asset_name_key(_asset_item_name(row)) for row in found[key]}
             for row in subjects_json.get(key) or []:
@@ -908,6 +916,21 @@ def _store_complete_design_items(
             if not isinstance(strategy, dict):
                 strategy = {}
             name_en = str(item.get("name_en") or "").strip()
+            base_name_en = str(item.get("base_name_en") or "").strip()
+            from app.services.entity_name_uniqueness import reserve_unique_name_en
+
+            reserved_name_en = reserve_unique_name_en(
+                db,
+                project_id=int(project_id),
+                episode_id=int(episode_id),
+                entity_type=entity_type,
+                name=name,
+                name_en=name_en,
+                exclude_id=getattr(existing, "id", None) if existing is not None else None,
+            )
+            if reserved_name_en and reserved_name_en != name_en and not base_name_en:
+                base_name_en = name_en
+            name_en = reserved_name_en
             if existing is None:
                 entity = Entity(
                     project_id=int(project_id),
@@ -919,7 +942,7 @@ def _store_complete_design_items(
                     generation_prompt_en=str(item.get("generation_prompt_en") or "").strip() or None,
                     anchor_description=str(item.get("anchor_description") or "").strip() or None,
                     name_en=name_en or None,
-                    base_name_en=str(item.get("base_name_en") or "").strip() or None,
+                    base_name_en=base_name_en or None,
                     atmosphere=str(item.get("atmosphere") or "").strip() or None,
                     visual_params=str(item.get("visual_params") or "").strip() or None,
                     narrative_description=prompt,
@@ -939,8 +962,8 @@ def _store_complete_design_items(
                     existing.anchor_description = str(item.get("anchor_description") or "").strip()
                 if name_en:
                     existing.name_en = name_en
-                if item.get("base_name_en"):
-                    existing.base_name_en = str(item.get("base_name_en") or "").strip()
+                if base_name_en:
+                    existing.base_name_en = base_name_en
                 if item.get("atmosphere"):
                     existing.atmosphere = str(item.get("atmosphere") or "").strip()
                 if item.get("visual_params"):
@@ -967,6 +990,10 @@ async def _run_asset_design_until_json_complete(
     """Store each closed item, then call again with only the names still missing."""
     from app.api.routers.prompts.analyze_scene import analyze_scene  # noqa: WPS433
 
+    # analyze_scene closes the shared session before the LLM call. The ORM User
+    # is then expired and detached; reading it afterwards raises DetachedInstanceError
+    # and the finished design never returns. Keep a plain id from before that call.
+    flow_user_id = int(getattr(_snapshot_user_principal(current_user), "id", 0) or 0)
     original_api_id, api_attempts = build_script_analysis_retry_api_attempts(
         db,
         raw_payload.get("function_name") or "script_analysis",
@@ -1031,6 +1058,32 @@ async def _run_asset_design_until_json_complete(
             found=found,
             quad=quad,
         )
+        if node_key == "asset_design_environment" and node_project_id > 0 and node_episode_id > 0:
+            from app.services.script_analysis_flow.environment_layout_job import (  # noqa: WPS433
+                schedule_opening_blender,
+            )
+
+            openings = {}
+            for item in found.get("environments") or []:
+                if not isinstance(item, dict):
+                    continue
+                opening_name = _asset_item_name(item)
+                opening_prompt = _asset_item_prompt(item)
+                if str(opening_name or "").strip() and str(opening_prompt or "").strip():
+                    openings[str(opening_name).strip()] = str(opening_prompt)
+            if openings:
+                try:
+                    schedule_opening_blender(
+                        project_id=node_project_id,
+                        episode_id=node_episode_id,
+                        user_id=flow_user_id,
+                        openings=openings,
+                    )
+                except Exception:
+                    logger.exception(
+                        "[剧本分析流程] 环境开篇白模未能排上，设计结果仍返回 | episode_id=%s",
+                        node_episode_id,
+                    )
         _absorb_complete_items(accumulated, found)
         gap = asset_design_roster_gap(
             node_key,
@@ -1113,6 +1166,7 @@ async def execute_scene_analysis_flow_node(
     """Run one workflow node (non-async). Lazy-imports analyze_scene to avoid cycles."""
     from app.api.routers.prompts.analyze_scene import analyze_scene  # noqa: WPS433
 
+    current_user = _snapshot_user_principal(current_user)
     node_key = str(getattr(request, "node_key", "") or "").strip().lower().replace("-", "_")
     flow_started_perf = time.perf_counter()
     cfg = get_script_analysis_flow_config(db)

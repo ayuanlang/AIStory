@@ -29,6 +29,7 @@ from app.services.script_analysis_flow import (
     SCENES_BLOCK_START_TOKEN,
     SPECIAL_SCENE_ANALYSIS_PATTERN,
     SceneMarkerParseError,
+    build_scene_box_measure_injection,
     build_scene_entity_token_brief,
     build_scene_subskill_task_payloads,
     coerce_target_scene_ids_for_orchestration,
@@ -3019,9 +3020,43 @@ _GRID_MAP_BODY_PREFIXES = (
 )
 
 
-def _is_prior_framing_plan_heading(line: str) -> bool:
+_WORLD_MAP_PLAN_TITLES = (
+    "角色道具世界分布图",
+    "角色道具宫格分布图",
+)
+
+
+def _framing_plan_block_pattern(*, keep_world_map: bool) -> re.Pattern:
+    """Drop leftover camera plans. Physical layout keeps its own placement map."""
+    if not keep_world_map:
+        return _PRIOR_FRAMING_PLAN_BLOCK
+    start = "|".join(
+        title for title in _PRIOR_FRAMING_PLAN_TITLES if title not in _WORLD_MAP_PLAN_TITLES
+    )
+    stop = "|".join((*_PRIOR_FRAMING_PLAN_TITLES, "建置", "入戏", "场记分析"))
+    return re.compile(
+        r"(?:\r?\n)?[ \t]*(?:`{1,3}|\*{1,2}|#{1,6}[ \t]*)?"
+        + rf"【?(?:{start})】?"
+        + r"(?:`{1,3}|\*{1,2})?[ \t]*"
+        + r".*?"
+        + r"(?=(?:\r?\n[ \t]*(?:`{1,3}|\*{1,2}|#{1,6}[ \t]*)?"
+        + rf"【?(?:{stop})】?)"
+        + r"|(?:\r?\n\[BEAT_END)"
+        + r"|(?:\r?\n\[BEAT_START)"
+        + r"|(?:\r?\n\[BEAT_STREAM_END)"
+        + r"|(?:\r?\n\[SCENE_CONTENT)"
+        + r"|(?:\r?\n\[SCENE_END)"
+        + r"|$)",
+        re.DOTALL,
+    )
+
+
+def _is_prior_framing_plan_heading(line: str, *, keep_world_map: bool = False) -> bool:
     compact = re.sub(r"[`#*\s【】\[\]]+", "", str(line or "").strip())
-    return any(compact == title or compact.startswith(title) for title in _PRIOR_FRAMING_PLAN_TITLES)
+    titles = _PRIOR_FRAMING_PLAN_TITLES
+    if keep_world_map:
+        titles = tuple(title for title in titles if title not in _WORLD_MAP_PLAN_TITLES)
+    return any(compact == title or compact.startswith(title) for title in titles)
 
 
 def _is_prior_grid_map_body_line(line: str) -> bool:
@@ -3114,31 +3149,127 @@ def compose_staging_scene_text(current_block: str, env_scene: str = "") -> str:
     return scene
 
 
-def staging_scene_with_visibility(current_block: str, env_scene: str = "") -> str:
-    """Staging input plus the measured visible range. The stored framing draft stays unchanged."""
+def _layout_boards_for_plates(db: Session, *, project_id: int, episode_id: int, layout_text: str):
+    try:
+        from app.services.script_analysis_flow.scene_clay import load_environment_layout_boards
+
+        boards = load_environment_layout_boards(db, project_id, episode_id, layout_text)
+    except Exception as exc:
+        logger.warning("[scene_subskill_pipeline] layout scripts skipped: %s", exc)
+        return {}, {}
+    scripts = {name: str(row.get("script") or "") for name, row in boards.items() if str(row.get("script") or "").strip()}
+    plates = {name: str(row.get("plate") or "") for name, row in boards.items() if str(row.get("plate") or "").strip()}
+    return scripts, plates
+
+
+def _layout_scripts_for_plates(db: Session, *, project_id: int, episode_id: int, layout_text: str) -> Dict[str, str]:
+    scripts, _plates = _layout_boards_for_plates(
+        db, project_id=project_id, episode_id=episode_id, layout_text=layout_text,
+    )
+    return scripts
+
+
+def _start_beat_layout_plates(
+    *,
+    layout_text: str,
+    layout_scripts: Dict[str, str],
+    user_id: int,
+    project_id: int,
+    episode_id: int,
+    scene_id: str,
+    layout_plates: Optional[Dict[str, str]] = None,
+):
+    try:
+        from app.services.script_analysis_flow.scene_clay import start_beat_layout_plates
+
+        return start_beat_layout_plates(
+            layout_text=layout_text,
+            layout_scripts=layout_scripts,
+            layout_plates=layout_plates,
+            user_id=user_id,
+            project_id=project_id,
+            episode_id=episode_id,
+            scene_id=scene_id,
+        )
+    except Exception as exc:
+        logger.warning("[scene_subskill_pipeline] beat plates skipped: %s", exc)
+        return None
+
+
+async def _angle_text_before_staging(
+    db: Session,
+    *,
+    project_id: int,
+    episode_id: int,
+    scene_id: str,
+    user_id: int,
+    layout_text: str,
+    framing_text: str,
+    plate_task,
+    layout_scripts: Optional[Dict[str, str]],
+) -> str:
+    """Shoot each angle white model and export coordinates before staging starts."""
+    scripts = layout_scripts
+    if scripts is None:
+        scripts = _layout_scripts_for_plates(
+            db, project_id=project_id, episode_id=episode_id, layout_text=layout_text,
+        )
+    try:
+        from app.services.script_analysis_flow.scene_clay import angle_text_for_staging
+
+        return await angle_text_for_staging(
+            plate_task=plate_task,
+            layout_text=layout_text,
+            framing_text=framing_text,
+            layout_scripts=scripts,
+            user_id=user_id,
+            project_id=project_id,
+            episode_id=episode_id,
+            scene_id=scene_id,
+        )
+    except Exception as exc:
+        logger.warning("[scene_subskill_pipeline] angle white model skipped: %s", exc)
+        return ""
+
+
+def staging_scene_with_visibility(current_block: str, env_scene: str = "", angle_text: str = "") -> str:
+    """Staging input plus the measured visible range. The stored framing draft stays unchanged.
+
+    angle_text is consumed only while measuring. The prompt does not receive those meters.
+    """
     scene = compose_staging_scene_text(current_block, env_scene)
     try:
-        return prepend_visibility_range(scene, current_block)
+        if angle_text:
+            return prepend_visibility_range(scene, current_block, env_scene, angle_text)
+        return prepend_visibility_range(scene, current_block, env_scene)
     except Exception as exc:
         logger.warning("[scene_subskill_pipeline] visibility range skipped: %s", exc)
         return scene
 
 
-def strip_prior_derived_environment_sections(scene_text: str) -> str:
-    """Drop leftover 现场编排 derived-env tables so this run cannot copy them."""
+def strip_prior_derived_environment_sections(
+    scene_text: str,
+    *,
+    keep_world_map: bool = False,
+) -> str:
+    """Drop leftover 现场编排 derived-env tables so this run cannot copy them.
+
+    Physical layout's own 【角色道具世界分布图】 stays when ``keep_world_map`` is set.
+    Drama, combat, and a layout rerun seed still clear an older map.
+    """
     stripped = _DERIVED_ENV_EXTRACT_ANY.sub("", str(scene_text or ""))
     stripped = _DERIVED_ENV_EXTRACT_UNCLOSED.sub("", stripped)
     stripped = _PRIOR_DERIVED_ENV_NAMES_LINE.sub("", stripped)
     stripped = _PRIOR_DERIVED_ENV_COVERAGE.sub("", stripped)
     stripped = _PRIOR_ENV_COVERAGE_SUMMARY.sub("", stripped)
     stripped = _PRIOR_DERIVED_ENV_LINE.sub("", stripped)
-    stripped = _PRIOR_FRAMING_PLAN_BLOCK.sub("", stripped)
+    stripped = _framing_plan_block_pattern(keep_world_map=keep_world_map).sub("", stripped)
     kept: List[str] = []
     skipping = False
     skipping_plan = False
     for line in stripped.replace("\r\n", "\n").splitlines():
         heading = line.strip()
-        if _is_prior_framing_plan_heading(heading):
+        if _is_prior_framing_plan_heading(heading, keep_world_map=keep_world_map):
             skipping_plan = True
             continue
         if skipping_plan:
@@ -3150,7 +3281,7 @@ def strip_prior_derived_environment_sections(scene_text: str) -> str:
                 skipping_plan = False
         if skipping_plan:
             continue
-        if _ORPHAN_GRID_MAP_ROW.match(heading):
+        if not keep_world_map and _ORPHAN_GRID_MAP_ROW.match(heading):
             continue
         if _PRIOR_DERIVED_ENV_HEADER.match(heading):
             skipping = True
@@ -4532,6 +4663,7 @@ def _build_subskill_request(
     scene_id: str,
     system_api_id: Any = None,
     node_advanced_spec: str = "",
+    reference_image_urls: Optional[List[str]] = None,
 ) -> AnalyzeSceneRequest:
     """Build a fresh request so parent node prompt/action cannot leak into this step."""
     action_name = f"{_subskill_action_label(prompt_file)} · {scene_id}"
@@ -4555,6 +4687,7 @@ def _build_subskill_request(
         skip_episode_persist=True,
         subject_index_text=base_payload.get("subject_index_text"),
         node_advanced_spec=str(node_advanced_spec or "").strip() or None,
+        reference_image_urls=list(reference_image_urls or []) or None,
     )
 
 
@@ -4568,6 +4701,7 @@ async def _call_scene_subskill(
     scene_id: str,
     fallback_special: str = "",
     previous_block: str = "",
+    reference_image_urls: Optional[List[str]] = None,
 ) -> str:
     from app.api.routers.prompts.analyze_scene import analyze_scene  # noqa: WPS433
     from app.services.script_analysis_flow_runner import build_script_analysis_retry_api_attempts
@@ -4620,6 +4754,7 @@ async def _call_scene_subskill(
             scene_id=scene_id,
             system_api_id=api_id or base_payload.get("system_api_id"),
             node_advanced_spec=node_advanced_spec,
+            reference_image_urls=reference_image_urls,
         )
         from app.core.time_utils import now_bj_iso
 
@@ -4847,7 +4982,18 @@ async def _run_derived_framing_then_staging(
         current_block = assert_derived_framing_ready_for_staging(enhance_block, scene_id)
         if "derived_framing" not in called:
             called.append("derived_framing")
-        staging_scene = staging_scene_with_visibility(current_block, env_scene)
+        angle_text = await _angle_text_before_staging(
+            task_db,
+            project_id=project_id,
+            episode_id=episode_id,
+            scene_id=scene_id,
+            user_id=int(getattr(user_principal, "id", 0) or 0),
+            layout_text=current_block,
+            framing_text=current_block,
+            plate_task=None,
+            layout_scripts=None,
+        )
+        staging_scene = staging_scene_with_visibility(current_block, env_scene, angle_text)
         current_input = _with_derived_env_frame_anchors(
             _wrap_single_scene_input(
                 staging_scene,
@@ -4970,6 +5116,10 @@ async def _run_derived_framing_then_staging(
             occupancy_block = ""
         if occupancy_block:
             framing_input = f"{occupancy_block}\n\n{framing_input}"
+    if not skip_layout:
+        box_block = build_scene_box_measure_injection(env_script, scene_id, framing_block)
+        if box_block:
+            framing_input = f"{box_block}\n\n{framing_input}"
     first_step, first_prompt = SCENE_SUBSKILL_POST_ENV_STEPS[0]
     if first_step != "world_layout" or first_prompt != WORLD_LAYOUT_PROMPT:
         raise HTTPException(status_code=500, detail="SCENE_SUBSKILL_CONTRACT_INVALID")
@@ -4978,7 +5128,27 @@ async def _run_derived_framing_then_staging(
         post_steps = tuple(item for item in post_steps if item[0] != "world_layout")
     current_block = framing_block
     current_input = framing_input
+    plate_task = None
+    layout_for_angles = ""
+    layout_scripts: Dict[str, str] = {}
     for step_name, prompt_file in post_steps:
+        if step_name == "derived_framing" and plate_task is None:
+            layout_for_angles = current_block
+            layout_scripts, layout_plates = _layout_boards_for_plates(
+                task_db,
+                project_id=project_id,
+                episode_id=episode_id,
+                layout_text=layout_for_angles,
+            )
+            plate_task = _start_beat_layout_plates(
+                layout_text=layout_for_angles,
+                layout_scripts=layout_scripts,
+                layout_plates=layout_plates,
+                user_id=int(getattr(user_principal, "id", 0) or 0),
+                project_id=project_id,
+                episode_id=episode_id,
+                scene_id=scene_id,
+            )
         if step_name == "staging" and "derived_framing" not in called:
             raise HTTPException(
                 status_code=422,
@@ -4986,9 +5156,22 @@ async def _run_derived_framing_then_staging(
             )
         if step_name == "staging":
             current_block = assert_derived_framing_ready_for_staging(current_block, scene_id)
+            layout_source = layout_for_angles if "【白模测算】" in layout_for_angles else current_block
+            angle_text = await _angle_text_before_staging(
+                task_db,
+                project_id=project_id,
+                episode_id=episode_id,
+                scene_id=scene_id,
+                user_id=int(getattr(user_principal, "id", 0) or 0),
+                layout_text=layout_source,
+                framing_text=current_block,
+                plate_task=plate_task,
+                layout_scripts=layout_scripts,
+            )
             staging_scene = staging_scene_with_visibility(
                 current_block,
                 env_scene or framing_block,
+                angle_text,
             )
             current_input = _with_derived_env_frame_anchors(
                 _wrap_single_scene_input(
@@ -5027,7 +5210,10 @@ async def _run_derived_framing_then_staging(
             current_block = assert_staging_output_complete(current_block, scene_id)
         if step_name == "world_layout":
             current_block = assert_world_layout_ready(current_block, scene_id)
-            current_block = strip_prior_derived_environment_sections(current_block)
+            current_block = strip_prior_derived_environment_sections(
+                current_block,
+                keep_world_map=True,
+            )
             from app.services.audiovisual_ledger import strip_audiovisual_passthrough
 
             current_block = strip_audiovisual_passthrough(current_block)

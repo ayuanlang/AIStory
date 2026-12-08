@@ -22,6 +22,7 @@ import {
     resolveAiShotsStagingRows,
 } from '../../../lib/aiShotStagingHelpers';
 import FunctionApiSelector from '../../../components/FunctionApiSelector';
+import { formatGeneratedAt } from '../../../components/AssetPreviewMetaBar';
 import { useFunctionApis } from '../../../components/useFunctionApis';
 import { ReferenceManager } from './SceneManager';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -36,7 +37,7 @@ import { API_URL, BASE_URL, ASSET_BASE_URL } from '../../../config';
 import { setUiLang as setGlobalUiLang } from '../../../lib/uiLang';
 
 import {
-    getFullUrl, getMediaUrlWithFallback, canFallbackToAssetProxy, createInitialFrameTrimState, clampFrameTrimPercent, normalizeFrameTrimMargins, brokenMediaUrls, brokenSceneImageUrls, warmMediaUrls, shouldBypassBrokenMediaCache, rememberBrokenMediaUrl, isBrokenMediaUrl, clearBrokenMediaUrl, rememberWarmMediaUrl, isWarmMediaUrl, getSafeMediaUrl, extractImageJobResultUrl, rememberBrokenSceneImageUrl, isBrokenSceneImageUrl, normalizeBatchParallelLimit, normalizeAsciiSubjectSeparatorsForDeps, normalizeSubjectNameForDeps, normalizeSubjectKeyForDeps, normalizeAsciiSubjectSeparators, normalizeSubjectName, normalizeSubjectKey, normalizeImportSubjectKey, IMG_PLACEHOLDER_SRC, parseVisualDependencies, SafeImage, SafeAudio, normalizeMediaRefList, areMediaRefListsEqual, pickBestEntityMatch, collectMatchedEntitiesFromPrompt, collectMatchedEntityImageUrlsFromPrompt, buildShotVideoRefPromptText, collectShotVideoReferenceWarnings, SCENE_SUBJECT_TYPE_LABELS, getSceneSubjectStatusKey, splitSceneSubjectNames, normalizeSceneSubjectDefaultType, parseTypedSceneSubjectToken, extractSceneSubjectRefsFromField, compareShotEnvironmentChange, buildSceneSubjectNameCandidates, extractSceneSubjectRefs, findMatchingEntityByType, findMissingSceneSubjectRefs, findCrossTypeEntityMatches, buildSceneSubjectPlaceholderPayload, createMissingSceneSubjectPlaceholders, collectMatchedSubjectImageUrlsFromPrompt, resolveUnifiedVideoMode, ensureShotDefaultVideoMode, buildAutoVideoRefList, resolveShotVideoActiveRefs, buildShotVideoSubmitRefsFromActiveRefs, isVideoMediaRefUrl, resolveShotVideoPosterUrl, LazyHoverVideo, InViewVideo, ManagedVideoPlayer, parseEpisodeNumberFromText, normalizeEpisodeTitleForDisplay, buildEntityNegativePrompt, normalizeImageSizeOption, normalizeAspectRatioOption, parseAspectRatioParts, parseAspectRatioValue, reduceAspectRatioParts, buildAspectRatioString, inferImageSizeFromResolution, getEpisodePreferredImageSize, getEpisodePreferredAspectRatio, getProjectPreferredImageSize, getProjectPreferredAspectRatio, getProjectPreferredResolution, getProjectPreferredVideoResolution, buildShotDiptychPlan, buildMultiPanelGridPlan, buildMultiPanelAspectContract, getShotDiptychLayoutLabel, buildShotDiptychLayoutInstruction, buildShotDiptychAspectContract, getShotDiptychSeamTrimPx, getShotDiptychSeamBiasPx, getShotDiptychFallbackCropPx, JOINT_DIPTYCH_SPLIT_UPLOAD_VERSION, SHOT_FRAME_ASSET_UPLOAD_VERSION, hashStableText, buildJointShotDiptychUploadIdempotencyKey, buildShotFrameAssetUploadIdempotencyKey, collectSupportedAspectRatioOptions, collectSupportedImageSizeOptions, selectBestShotDiptychRequestAspectRatio, selectBestMultiPanelRequestAspectRatio, selectBestSupportedImageSize, resolveShotPanelExportResolution, resolveShotDiptychRequestResolution, getResolutionByAspectAndImageSize, SHOT_IMAGE_CFG_MIN, SHOT_IMAGE_CFG_MAX, SHOT_IMAGE_CFG_STEP, SHOT_IMAGE_CFG_FALLBACK, clampShotImageCfg, resolveShotImageCfgDefault, extractDialogueOnlyFromPrompt, inferLanguageCodeFromProjectLanguage, buildVoicePromptWithEntityContext, buildEpisodeDisplayLabel, isEphemeralProviderMediaUrl, isDurablePersistedMediaUrl, shotVideoNeedsOssPersist, shotStartFrameNeedsOssPersist, shotEndFrameNeedsOssPersist, shotNeedsAnyOssPersist, shotNeedsAnyOssPersistGraceWaitMs, getShotVideoMediaBoundAtMs, extractVideoJobResultUrl, mergeShotPreservingLocalMedia, mergeShotVideoOssPersistState, isShotVideoOssPersistComplete, EPHEMERAL_VIDEO_OSS_SYNC_MAX_MS, EPHEMERAL_VIDEO_OSS_SYNC_INTERVAL_MS, EPHEMERAL_VIDEO_OSS_AUTO_RETRY_MIN_AGE_MS,     resolveShotMediaSlotUrl, mediaUrlNeedsOssPersist,     parseShotTechnicalNotes, DEFAULT_VIDEO_REFERENCE_SLOT_LIMIT, appendMultiPanelPreviewRef, useTabMediaRefreshEffect, TabMediaRefreshButton, useMediaReloadTick, triggerMediaReload
+    getFullUrl, getMediaUrlWithFallback, canFallbackToAssetProxy, createInitialFrameTrimState, clampFrameTrimPercent, normalizeFrameTrimMargins, brokenMediaUrls, brokenSceneImageUrls, warmMediaUrls, shouldBypassBrokenMediaCache, rememberBrokenMediaUrl, isBrokenMediaUrl, clearBrokenMediaUrl, rememberWarmMediaUrl, isWarmMediaUrl, getSafeMediaUrl, extractImageJobResultUrl, rememberBrokenSceneImageUrl, isBrokenSceneImageUrl, normalizeBatchParallelLimit, normalizeAsciiSubjectSeparatorsForDeps, normalizeSubjectNameForDeps, normalizeSubjectKeyForDeps, normalizeAsciiSubjectSeparators, normalizeSubjectName, normalizeSubjectKey, normalizeImportSubjectKey, IMG_PLACEHOLDER_SRC, parseVisualDependencies, SafeImage, SafeAudio, normalizeMediaRefList, areMediaRefListsEqual, pickBestEntityMatch, collectMatchedEntitiesFromPrompt, collectMatchedEntityImageUrlsFromPrompt, buildShotVideoRefPromptText, collectShotVideoReferenceWarnings, SCENE_SUBJECT_TYPE_LABELS, getSceneSubjectStatusKey, splitSceneSubjectNames, normalizeSceneSubjectDefaultType, parseTypedSceneSubjectToken, extractSceneSubjectRefsFromField, compareShotEnvironmentChange, buildSceneSubjectNameCandidates, extractSceneSubjectRefs, findMatchingEntityByType, findMissingSceneSubjectRefs, findCrossTypeEntityMatches, buildSceneSubjectPlaceholderPayload, createMissingSceneSubjectPlaceholders, collectMatchedSubjectImageUrlsFromPrompt, resolveUnifiedVideoMode, ensureShotDefaultVideoMode, buildAutoVideoRefList, resolveShotVideoActiveRefs, buildShotVideoSubmitRefsFromActiveRefs, isVideoMediaRefUrl, isAudioMediaRefUrl, resolveShotVideoPosterUrl, LazyHoverVideo, InViewVideo, ManagedVideoPlayer, parseEpisodeNumberFromText, normalizeEpisodeTitleForDisplay, buildEntityNegativePrompt, normalizeImageSizeOption, normalizeAspectRatioOption, parseAspectRatioParts, parseAspectRatioValue, reduceAspectRatioParts, buildAspectRatioString, inferImageSizeFromResolution, getEpisodePreferredImageSize, getEpisodePreferredAspectRatio, getProjectPreferredImageSize, getProjectPreferredAspectRatio, getProjectPreferredResolution, getProjectPreferredVideoResolution, buildShotDiptychPlan, buildMultiPanelGridPlan, buildMultiPanelAspectContract, getShotDiptychLayoutLabel, buildShotDiptychLayoutInstruction, buildShotDiptychAspectContract, getShotDiptychSeamTrimPx, getShotDiptychSeamBiasPx, getShotDiptychFallbackCropPx, JOINT_DIPTYCH_SPLIT_UPLOAD_VERSION, SHOT_FRAME_ASSET_UPLOAD_VERSION, hashStableText, buildJointShotDiptychUploadIdempotencyKey, buildShotFrameAssetUploadIdempotencyKey, collectSupportedAspectRatioOptions, collectSupportedImageSizeOptions, selectBestShotDiptychRequestAspectRatio, selectBestMultiPanelRequestAspectRatio, selectBestSupportedImageSize, resolveShotPanelExportResolution, resolveShotDiptychRequestResolution, getResolutionByAspectAndImageSize, SHOT_IMAGE_CFG_MIN, SHOT_IMAGE_CFG_MAX, SHOT_IMAGE_CFG_STEP, SHOT_IMAGE_CFG_FALLBACK, clampShotImageCfg, resolveShotImageCfgDefault, extractDialogueOnlyFromPrompt, inferLanguageCodeFromProjectLanguage, buildVoicePromptWithEntityContext, buildEpisodeDisplayLabel, isEphemeralProviderMediaUrl, isDurablePersistedMediaUrl, shotVideoNeedsOssPersist, shotStartFrameNeedsOssPersist, shotEndFrameNeedsOssPersist, shotNeedsAnyOssPersist, shotNeedsAnyOssPersistGraceWaitMs, getShotVideoMediaBoundAtMs, extractVideoJobResultUrl, mergeShotPreservingLocalMedia, mergeShotVideoOssPersistState, isShotVideoOssPersistComplete, EPHEMERAL_VIDEO_OSS_SYNC_MAX_MS, EPHEMERAL_VIDEO_OSS_SYNC_INTERVAL_MS, EPHEMERAL_VIDEO_OSS_AUTO_RETRY_MIN_AGE_MS,     resolveShotMediaSlotUrl, mediaUrlNeedsOssPersist,     parseShotTechnicalNotes, DEFAULT_VIDEO_REFERENCE_SLOT_LIMIT, appendMultiPanelPreviewRef, useTabMediaRefreshEffect, TabMediaRefreshButton, useMediaReloadTick, triggerMediaReload
 } from '../editorHelpers';
 
 import { 
@@ -76,7 +77,9 @@ import {
     regenerateSceneShots,
     checkShotDerivedSubjects,
     regenerateShotDerivedSubject,
-    generateShotWhiteModel,
+    fetchShotBeatClay,
+    generateBeatWhiteModel,
+    mergeShotBeatClay,
     createAsset,
     uploadAsset,
     getSettings,
@@ -548,6 +551,29 @@ const paintNameplatesIntoVideo = (text, plates) => {
     return `${src.slice(0, at)} ${blob}${src.slice(at)}`;
 };
 
+const shotBeatClayRows = (beatClay) => {
+    const beats = Array.isArray(beatClay?.beats)
+        ? beatClay.beats.map((item) => String(item || '').trim()).filter(Boolean)
+        : [];
+    const stills = Array.isArray(beatClay?.stills) && beatClay.stills.length
+        ? beatClay.stills
+        : (String(beatClay?.still?.url || '').trim() ? [beatClay.still] : []);
+    const motions = Array.isArray(beatClay?.motions) ? beatClay.motions : [];
+    const stillByBeat = new Map(stills.map((item) => [String(item?.beat || ''), item]));
+    const motionByBeat = new Map(motions.map((item) => [String(item?.beat || ''), item]));
+    return beats.map((beat) => {
+        const still = stillByBeat.get(beat);
+        const motion = motionByBeat.get(beat);
+        const stillUrl = String(still?.url || '').trim();
+        const motionUrl = String(motion?.url || '').trim();
+        return {
+            beat,
+            still: stillUrl ? { beat, url: stillUrl, at: String(still?.at || '') } : null,
+            motion: motionUrl ? { beat, url: motionUrl, at: String(motion?.at || '') } : null,
+        };
+    });
+};
+
 const applyNameplateChoice = (video, logic, mode) => {
     const plates = collectNameplates(video, logic);
     if (!plates.length) return { video: String(video || ''), logic: String(logic || '') };
@@ -949,34 +975,34 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
     const [notification, setNotification] = useState(null);
     const [restoringFromStaging, setRestoringFromStaging] = useState(false);
     const [checkingShotSubjects, setCheckingShotSubjects] = useState(false);
-    const [shotWhiteModelBusy, setShotWhiteModelBusy] = useState(false);
-    const [shotWhiteModelOpen, setShotWhiteModelOpen] = useState(false);
+    const [beatClay, setBeatClay] = useState(null);
+    const [beatClayNote, setBeatClayNote] = useState('');
+    const [beatClayBusy, setBeatClayBusy] = useState('');
+    const [beatClayOpen, setBeatClayOpen] = useState(false);
     useEffect(() => {
-        setShotWhiteModelOpen(false);
-    }, [editingShot?.id]);
-    const shotWhiteModel = useMemo(() => {
-        try {
-            const tech = JSON.parse(editingShot?.technical_notes || '{}');
-            const sheets = (Array.isArray(tech?.white_model_sheets) ? tech.white_model_sheets : [])
-                .map((item) => {
-                    const url = String(item?.video_url || item?.image_url || '').trim();
-                    return {
-                        name: String(item?.name || '').trim(),
-                        url,
-                        video: Boolean(item?.video_url) || /\.mp4(\?|$)/i.test(url),
-                    };
-                })
-                .filter((item) => item.url);
-            const url = sheets[0]?.url || String(tech?.white_model_url || '').trim();
-            return {
-                url,
-                beat: String(tech?.white_model_beat || '').trim(),
-                sheets: sheets.length ? sheets : (url ? [{ name: '', url }] : []),
-            };
-        } catch {
-            return { url: '', beat: '', sheets: [] };
+        setBeatClayOpen(false);
+        const shotId = editingShot?.id;
+        if (!shotId) {
+            setBeatClay(null);
+            setBeatClayNote('');
+            return undefined;
         }
-    }, [editingShot?.id, editingShot?.technical_notes]);
+        let cancelled = false;
+        setBeatClay(undefined);
+        setBeatClayNote('');
+        fetchShotBeatClay(shotId)
+            .then((row) => {
+                if (cancelled) return;
+                setBeatClay(row && typeof row === 'object' ? row : null);
+            })
+            .catch((error) => {
+                if (cancelled) return;
+                setBeatClay(null);
+                const detail = error?.response?.data?.detail;
+                setBeatClayNote(typeof detail === 'string' ? detail : '');
+            });
+        return () => { cancelled = true; };
+    }, [editingShot?.id]);
     const [regeneratingShotSubjects, setRegeneratingShotSubjects] = useState(false);
     const [shotSubjectCheck, setShotSubjectCheck] = useState(null);
     const showNotification = (message, type = 'success') => {
@@ -4010,7 +4036,13 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
             url: resolvedUrl,
             displayName,
             filename: String(asset?.filename || '').trim(),
-            createdAt: asset?.created_at ? new Date(asset.created_at).toLocaleString() : '',
+            createdAt: formatGeneratedAt(
+                asset?.created_at
+                || meta?.generated_at
+                || meta?.created_at
+                || meta?.finished_at
+                || meta?.media_bound_at
+            ),
             resolution,
             aspectRatio,
             fileSize,
@@ -4634,12 +4666,14 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
     }, [editingShot?.id, onUpdateShot, setEditingShot]);
 
     /** Add a frame/image URL into start + video ref panels without losing auto refs. */
-    const addUrlToEditingShotRefs = useCallback(async (rawUrl) => {
+    const addUrlToEditingShotRefs = useCallback(async (rawUrl, options = {}) => {
         const url = String(rawUrl || '').trim();
-        if (!url) return { changed: false, alreadyExists: false };
+        const persist = options?.persist !== false;
+        const empty = { changed: false, alreadyExists: false, videoUrls: [], nextTech: {} };
+        if (!url) return empty;
 
         const baseShot = editingShotRef.current || editingShot;
-        if (!baseShot?.id) return { changed: false, alreadyExists: false };
+        if (!baseShot?.id) return empty;
 
         let nextTech = {};
         try {
@@ -4693,11 +4727,14 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
         }
 
         if (!changed && alreadyManual && videoUrls.includes(url)) {
-            return { changed: false, alreadyExists: true };
+            return { changed: false, alreadyExists: true, videoUrls, nextTech };
+        }
+        if (!persist) {
+            return { changed: true, alreadyExists: false, videoUrls, nextTech };
         }
 
         await persistEditingShotUpdates({ technical_notes: JSON.stringify(nextTech) });
-        return { changed: true, alreadyExists: false };
+        return { changed: true, alreadyExists: false, videoUrls, nextTech };
     }, [
         activeEpisode?.id,
         editingShot,
@@ -4804,38 +4841,117 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
         }
     }, [applyRegeneratedShot, editingShot, regeneratingShotSubjects, showNotification, t]);
 
-    const handleGenerateShotWhiteModel = useCallback(async () => {
-        if (!editingShot?.id || shotWhiteModelBusy) return;
-        setShotWhiteModelBusy(true);
+    const handleMergeBeatClay = useCallback(async () => {
+        if (!editingShot?.id || beatClayBusy) return;
+        setBeatClayBusy('motion');
         try {
-            const result = await generateShotWhiteModel(editingShot.id);
-            const notes = String(result?.technical_notes || '');
-            if (notes) {
-                const patch = { technical_notes: notes };
-                setEditingShot((prev) => (
-                    prev && String(prev.id) === String(editingShot.id) ? { ...prev, ...patch } : prev
-                ));
-                setShots((prev) => prev.map((shot) => (
-                    String(shot?.id) === String(editingShot.id) ? { ...shot, ...patch } : shot
-                )));
-            }
-            const beat = String(result?.beat || '').trim();
-            const count = Array.isArray(result?.sheets) ? result.sheets.length : 0;
-            const failed = (Array.isArray(result?.errors) ? result.errors : []).filter(Boolean);
+            const row = await mergeShotBeatClay(editingShot.id);
+            setBeatClay(row && typeof row === 'object' ? row : null);
+            const count = Array.isArray(row?.motions) ? row.motions.length : 0;
             showNotification(
-                t(
-                    `白模动画已生成${count > 1 ? ` ${count} 段` : ''}${beat ? `，按拍 ${beat}` : ''}`,
-                    `White-model clip ready${count > 1 ? `, ${count} clips` : ''}${beat ? `, beat ${beat}` : ''}`
-                ),
-                failed.length ? 'warning' : 'success'
+                count > 1
+                    ? t(`已把 ${count} 段节拍动画接成一条`, `Joined ${count} beat clips into one`)
+                    : t('这一拍的走位动画', 'This beat’s walk clip'),
+                'success'
             );
         } catch (error) {
             const detail = error?.response?.data?.detail || error?.message || t('未知错误', 'Unknown error');
-            showNotification(t(`白模失败: ${detail}`, `White model failed: ${detail}`), 'error');
+            showNotification(t(`走位动画失败: ${detail}`, `Walk clip failed: ${detail}`), 'error');
         } finally {
-            setShotWhiteModelBusy(false);
+            setBeatClayBusy('');
         }
-    }, [editingShot?.id, setEditingShot, shotWhiteModelBusy, showNotification, t]);
+    }, [beatClayBusy, editingShot?.id, showNotification, t]);
+
+    const reloadBeatClay = useCallback(async (shotId) => {
+        const row = await fetchShotBeatClay(shotId);
+        const next = row && typeof row === 'object' ? row : null;
+        setBeatClay(next);
+        setBeatClayNote('');
+        return next;
+    }, []);
+
+    const handleGenerateBeatClay = useCallback(async (beatIds) => {
+        const episodeId = Number(beatClay?.episode_id || activeEpisode?.id || 0);
+        const sceneMarker = String(beatClay?.scene_marker || '').trim();
+        const beats = (Array.isArray(beatIds) ? beatIds : [beatIds])
+            .map((item) => String(item || '').trim())
+            .filter(Boolean);
+        if (!editingShot?.id || !episodeId || !sceneMarker || !beats.length || beatClayBusy) return;
+        const single = beats.length === 1;
+        setBeatClayBusy(single ? `clay:${beats[0]}` : 'clay');
+        try {
+            for (const beat of beats) {
+                await generateBeatWhiteModel(episodeId, sceneMarker, beat, 'clay');
+            }
+            let row = await reloadBeatClay(editingShot.id);
+            const motionCount = Array.isArray(row?.motions) ? row.motions.length : 0;
+            if (!single && motionCount > 1 && !String(row?.motion_url || '').trim()) {
+                row = await mergeShotBeatClay(editingShot.id);
+                setBeatClay(row && typeof row === 'object' ? row : null);
+            }
+            showNotification(
+                single
+                    ? t(`已生成拍 ${beats[0]} 的白膜`, `Beat ${beats[0]} clay is ready`)
+                    : t(`已生成 ${beats.length} 拍的白膜`, `Clay is ready for ${beats.length} beats`),
+                'success'
+            );
+        } catch (error) {
+            const detail = error?.response?.data?.detail || error?.message || t('未知错误', 'Unknown error');
+            showNotification(t(`白膜生成失败: ${detail}`, `Clay generation failed: ${detail}`), 'error');
+            try {
+                await reloadBeatClay(editingShot.id);
+            } catch {
+                // Keep the error from the generation itself.
+            }
+        } finally {
+            setBeatClayBusy('');
+        }
+    }, [activeEpisode?.id, beatClay, beatClayBusy, editingShot?.id, reloadBeatClay, showNotification, t]);
+
+    const handleAddBeatClayRef = useCallback(async (rawUrl, kind) => {
+        const url = String(rawUrl || '').trim();
+        if (!url || !editingShot?.id) return;
+        const motion = kind === 'motion';
+        try {
+            const added = await addUrlToEditingShotRefs(url, { persist: false });
+            const videoUrls = Array.isArray(added?.videoUrls) ? added.videoUrls : [];
+            const pool = videoUrls.filter((item) => (
+                motion
+                    ? isVideoMediaRefUrl(item)
+                    : !isVideoMediaRefUrl(item) && !isAudioMediaRefUrl(item)
+            ));
+            const index = pool.indexOf(url) + 1;
+            if (index < 1) {
+                showNotification(t('没有写入参考图', 'The reference was not saved'), 'error');
+                return;
+            }
+            const line = motion ? `参考视频${index}为白膜参考` : `参考图${index}为白膜参考`;
+            const pattern = motion ? /\n*参考视频\d+为白膜参考。?/g : /\n*参考图\d+为白膜参考。?/g;
+            const withNote = (text) => {
+                const body = String(text || '').replace(pattern, '').trim();
+                if (!body) return line;
+                return body.includes(line) ? body : `${body}\n${line}`;
+            };
+            const tech = { ...(added?.nextTech || {}) };
+            tech.video_prompt_cn = withNote(tech.video_prompt_cn);
+            const base = editingShotRef.current || editingShot;
+            const updates = {
+                technical_notes: JSON.stringify(tech),
+                video_content: withNote(base?.video_content),
+                prompt: withNote(base?.prompt),
+            };
+            await persistEditingShotUpdates(updates);
+            showNotification(
+                added?.alreadyExists
+                    ? t(`${line}。这张参考已经在列表里`, `${line}. This reference is already in the list`)
+                    : t(`已加入视频参考。${line}`, `Added to the video references. ${line}`),
+                'success'
+            );
+        } catch (error) {
+            const detail = error?.response?.data?.detail || error?.message || t('未知错误', 'Unknown error');
+            showNotification(t(`加入参考失败: ${detail}`, `Add reference failed: ${detail}`), 'error');
+        }
+    }, [addUrlToEditingShotRefs, editingShot, persistEditingShotUpdates, showNotification, t]);
 
     const handleCheckShotSubjects = useCallback(async () => {
         if (!editingShot?.id || !editingShot?.scene_id || checkingShotSubjects) return;
@@ -13820,99 +13936,226 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
                             </div>
 
                             <div className="rounded-lg border border-white/10 bg-black/20 p-3 space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div>
-                                        <div className="text-[10px] uppercase font-bold text-muted-foreground">{t('白模', 'White model')}</div>
-                                        <div className="text-[10px] text-white/40">
-                                            {shotWhiteModel.sheets.length
-                                                ? t(
-                                                    `已按分镜提示词生成 ${shotWhiteModel.sheets.length} 段白模动画${shotWhiteModel.beat ? `，拍 ${shotWhiteModel.beat}` : ''}`,
-                                                    `${shotWhiteModel.sheets.length} white-model clip${shotWhiteModel.sheets.length > 1 ? 's' : ''} from this shot’s prompt${shotWhiteModel.beat ? `, beat ${shotWhiteModel.beat}` : ''}`
-                                                )
-                                                : t('按这一镜的分镜提示词，在选定的衍生环境里生成白模动画', 'Animate the white model in this shot’s derived environment from its prompt')}
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-1.5">
-                                    {shotWhiteModel.sheets.length ? (
+                                {(() => {
+                                    const still = beatClay?.still && String(beatClay.still.url || '').trim() ? beatClay.still : null;
+                                    const motions = Array.isArray(beatClay?.motions) ? beatClay.motions : [];
+                                    const motionUrl = String(beatClay?.motion_url || '').trim();
+                                    const missing = Array.isArray(beatClay?.missing_motion) ? beatClay.missing_motion : [];
+                                    const ready = Boolean(beatClay && typeof beatClay === 'object');
+                                    const rows = shotBeatClayRows(beatClay);
+                                    const mergedShot = rows.length > 1;
+                                    const beatLabel = Array.isArray(beatClay?.beats) && beatClay.beats.length
+                                        ? beatClay.beats.join('+')
+                                        : '';
+                                    const canView = Boolean(still || motionUrl || rows.some((row) => row.still || row.motion));
+                                    const addButton = (url, kind) => (
                                         <button
                                             type="button"
-                                            onClick={() => setShotWhiteModelOpen(true)}
-                                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/15 bg-white/5 text-white/80 hover:bg-white/10 text-xs font-medium shrink-0"
-                                            title={t('查看这一镜的白模动画', 'View this shot’s white-model clip')}
+                                            onClick={() => handleAddBeatClayRef(url, kind)}
+                                            className="flex items-center gap-1 px-2 py-1 rounded-md border border-white/15 bg-white/5 text-white/80 hover:bg-white/10 text-[11px] font-medium"
+                                            title={t('加入这一镜的视频生成参考，并在提示词写明这是白膜参考', 'Add this to the shot’s video references and note it in the prompt')}
                                         >
-                                            {t('查看', 'View')}
+                                            <Plus className="w-3 h-3" />
+                                            {t('加入参考图', 'Add reference')}
                                         </button>
-                                    ) : null}
-                                    <button
-                                        type="button"
-                                        onClick={handleGenerateShotWhiteModel}
-                                        disabled={shotWhiteModelBusy || !editingShot?.id}
-                                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25 text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                                        title={t('按这一镜的分镜提示词生成白模动画', 'Animate the white model from this shot’s prompt')}
-                                    >
-                                        {shotWhiteModelBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
-                                        {shotWhiteModelBusy
-                                            ? t('生成中', 'Generating')
-                                            : (shotWhiteModel.sheets.length ? t('重新生成', 'Regenerate') : t('生成白模', 'White model'))}
-                                    </button>
-                                    </div>
-                                </div>
-                                {shotWhiteModel.sheets.length ? (
-                                    <div className={`grid gap-2 ${shotWhiteModel.sheets.length > 1 ? 'sm:grid-cols-2' : ''}`}>
-                                        {shotWhiteModel.sheets.map((sheet) => {
-                                            const full = getFullUrl(sheet.url);
-                                            const caption = sheet.name ? (
-                                                <div className="mb-1 truncate text-[10px] font-semibold text-white/55">{sheet.name}</div>
-                                            ) : null;
-                                            if (sheet.video) {
-                                                return (
-                                                    <div key={`${sheet.name}-${sheet.url}`}>
-                                                        {caption}
-                                                        <video
-                                                            src={full}
-                                                            controls
-                                                            playsInline
-                                                            className="w-full max-h-56 rounded border border-white/10 bg-black"
-                                                        />
+                                    );
+                                    const mediaPair = (row, compact) => (
+                                        <div className="grid gap-2 sm:grid-cols-2">
+                                            <div>
+                                                <div className="mb-1 flex items-center justify-between gap-2">
+                                                    <div className="truncate text-[10px] font-semibold text-white/55">
+                                                        {row.still
+                                                            ? t(`白膜${row.still.at ? ` · ${row.still.at}` : ''}`, `Clay${row.still.at ? ` · ${row.still.at}` : ''}`)
+                                                            : t('这一拍还没有白膜', 'This beat has no clay still')}
                                                     </div>
-                                                );
-                                            }
-                                            return (
-                                                <a key={`${sheet.name}-${sheet.url}`} href={full} target="_blank" rel="noreferrer" className="block">
-                                                    {caption}
+                                                    {row.still ? addButton(row.still.url, 'still') : null}
+                                                </div>
+                                                {row.still ? (
                                                     <img
-                                                        src={full}
-                                                        alt={sheet.name || t('白模', 'White model')}
-                                                        className="w-full max-h-56 object-contain rounded border border-white/10 bg-white"
+                                                        src={getFullUrl(row.still.url)}
+                                                        alt={t(`拍 ${row.beat} 白膜`, `Beat ${row.beat} clay`)}
+                                                        className={`w-full object-contain rounded border border-white/10 bg-white ${compact ? 'max-h-40' : 'max-h-56'}`}
                                                     />
-                                                </a>
-                                            );
-                                        })}
-                                    </div>
-                                ) : null}
+                                                ) : null}
+                                            </div>
+                                            <div>
+                                                <div className="mb-1 flex items-center justify-between gap-2">
+                                                    <div className="truncate text-[10px] font-semibold text-white/55">
+                                                        {row.motion
+                                                            ? t(`动画${row.motion.at ? ` · ${row.motion.at}` : ''}`, `Clip${row.motion.at ? ` · ${row.motion.at}` : ''}`)
+                                                            : t('这一拍还没有走位动画', 'This beat has no walk clip')}
+                                                    </div>
+                                                    {row.motion ? addButton(row.motion.url, 'motion') : null}
+                                                </div>
+                                                {row.motion ? (
+                                                    <video
+                                                        src={getFullUrl(row.motion.url)}
+                                                        controls
+                                                        playsInline
+                                                        className={`w-full rounded border border-white/10 bg-black ${compact ? 'max-h-40' : 'max-h-56'}`}
+                                                    />
+                                                ) : null}
+                                            </div>
+                                        </div>
+                                    );
+                                    return (
+                                        <>
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div>
+                                                    <div className="text-[10px] uppercase font-bold text-muted-foreground">{t('白模', 'White model')}</div>
+                                                    <div className="text-[10px] text-white/40">
+                                                        {mergedShot
+                                                            ? t(
+                                                                `合镜 ${beatLabel}。下面按拍列出每一拍的白膜和走位动画${motionUrl ? '。已合并的动画在最后' : ''}`,
+                                                                `Merged shot ${beatLabel}. Each beat’s clay still and walk clip is listed below${motionUrl ? '. The joined clip is last' : ''}`
+                                                            )
+                                                            : t(
+                                                                `静图是这一镜第一拍的节拍白膜${still?.beat ? `，拍 ${still.beat}` : ''}。动画按合镜节拍的走位接上${motions.length > 1 ? '，多段会合并' : ''}${beatLabel ? `。拍 ${beatLabel}` : ''}`,
+                                                                `The still is this shot’s first beat clay${still?.beat ? `, beat ${still.beat}` : ''}. The clip follows those beats${motions.length > 1 ? ' and joins when there is more than one' : ''}${beatLabel ? `. Beats ${beatLabel}` : ''}`
+                                                            )}
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                    {ready && rows.length ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleGenerateBeatClay(rows.map((row) => row.beat))}
+                                                            disabled={Boolean(beatClayBusy) || !String(beatClay?.scene_marker || '').trim()}
+                                                            title={t('调用这一拍的节拍白膜。按已锁机位出静图，有走位时一并出动画', 'Use this beat’s clay generator: a still from the locked camera, and a walk clip when the beat moves')}
+                                                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25 text-xs font-medium disabled:opacity-40 shrink-0"
+                                                        >
+                                                            {beatClayBusy === 'clay' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                                                            {beatClayBusy === 'clay'
+                                                                ? t('生成中', 'Generating')
+                                                                : (rows.length > 1
+                                                                    ? t('生成各拍白膜', 'Generate each beat')
+                                                                    : (rows[0]?.still ? t('重新生成白膜', 'Regenerate clay') : t('生成白膜', 'Generate clay')))}
+                                                        </button>
+                                                    ) : null}
+                                                    {canView ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setBeatClayOpen(true)}
+                                                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/15 bg-white/5 text-white/80 hover:bg-white/10 text-xs font-medium shrink-0"
+                                                        >
+                                                            {t('查看', 'View')}
+                                                        </button>
+                                                    ) : null}
+                                                    {motions.length > 1 && !motionUrl ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={handleMergeBeatClay}
+                                                            disabled={Boolean(beatClayBusy)}
+                                                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-sky-500/40 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25 text-xs font-medium disabled:opacity-40 shrink-0"
+                                                        >
+                                                            {beatClayBusy === 'motion' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+                                                            {beatClayBusy === 'motion' ? t('合并中', 'Joining') : t('合并节拍动画', 'Join beat clips')}
+                                                        </button>
+                                                    ) : null}
+                                                </div>
+                                            </div>
+                                            {ready ? (
+                                                mergedShot ? (
+                                                    <div className="space-y-2">
+                                                        {rows.map((row) => (
+                                                            <div key={row.beat} className="space-y-2 rounded-md border border-white/10 p-2">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <div className="text-[10px] font-semibold text-white/70">{t(`拍 ${row.beat}`, `Beat ${row.beat}`)}</div>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleGenerateBeatClay(row.beat)}
+                                                                        disabled={Boolean(beatClayBusy)}
+                                                                        title={t('只生成这一拍的白膜和走位动画', 'Generate only this beat’s clay still and walk clip')}
+                                                                        className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-sky-500/40 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25 text-[11px] font-medium disabled:opacity-40"
+                                                                    >
+                                                                        {beatClayBusy === `clay:${row.beat}` ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                                                                        {beatClayBusy === `clay:${row.beat}` || beatClayBusy === 'clay'
+                                                                            ? t('生成中', 'Generating')
+                                                                            : (row.still ? t('重新生成', 'Regenerate') : t('生成白膜', 'Generate clay'))}
+                                                                    </button>
+                                                                </div>
+                                                                {mediaPair(row, true)}
+                                                            </div>
+                                                        ))}
+                                                        {motionUrl && beatClay?.merged ? (
+                                                            <div className="space-y-1 rounded-md border border-white/10 p-2">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <div className="truncate text-[10px] font-semibold text-white/55">{t('已合并的走位动画', 'Joined walk clip')}</div>
+                                                                    {addButton(motionUrl, 'motion')}
+                                                                </div>
+                                                                <video
+                                                                    src={getFullUrl(motionUrl)}
+                                                                    controls
+                                                                    playsInline
+                                                                    className="w-full max-h-40 rounded border border-white/10 bg-black"
+                                                                />
+                                                            </div>
+                                                        ) : null}
+                                                    </div>
+                                                ) : (
+                                                    <div className={`grid gap-2 ${still && motionUrl ? 'sm:grid-cols-2' : ''}`}>
+                                                        <div>
+                                                            <div className="mb-1 flex items-center justify-between gap-2">
+                                                                <div className="truncate text-[10px] font-semibold text-white/55">
+                                                                    {still
+                                                                        ? t(`静图 · 拍 ${still.beat}${still.at ? ` · ${still.at}` : ''}`, `Still · beat ${still.beat}${still.at ? ` · ${still.at}` : ''}`)
+                                                                        : t('第一拍还没有节拍白膜', 'The first beat has no clay still')}
+                                                                </div>
+                                                                {still ? addButton(still.url, 'still') : null}
+                                                            </div>
+                                                            {still ? (
+                                                                <img
+                                                                    src={getFullUrl(still.url)}
+                                                                    alt={t('节拍白膜', 'Beat clay')}
+                                                                    className="w-full max-h-56 object-contain rounded border border-white/10 bg-white"
+                                                                />
+                                                            ) : null}
+                                                        </div>
+                                                        <div>
+                                                            <div className="mb-1 flex items-center justify-between gap-2">
+                                                                <div className="truncate text-[10px] font-semibold text-white/55">
+                                                                    {motionUrl
+                                                                        ? t(`动画${beatClay?.merged ? ' · 已合并' : ''}${motions[0]?.at && !beatClay?.merged ? ` · ${motions[0].at}` : ''}${missing.length ? ` · 拍 ${missing.join('、')} 已跳过` : ''}`, `Clip${beatClay?.merged ? ' · joined' : ''}${missing.length ? ` · beat ${missing.join(', ')} skipped` : ''}`)
+                                                                        : (motions.length > 1
+                                                                            ? t(`${motions.length} 段节拍动画还没合并`, `${motions.length} beat clips are not joined yet`)
+                                                                            : t('这些拍还没有走位动画', 'These beats have no walk clip'))}
+                                                                </div>
+                                                                {motionUrl ? addButton(motionUrl, 'motion') : null}
+                                                            </div>
+                                                            {motionUrl ? (
+                                                                <video
+                                                                    src={getFullUrl(motionUrl)}
+                                                                    controls
+                                                                    playsInline
+                                                                    className="w-full max-h-56 rounded border border-white/10 bg-black"
+                                                                />
+                                                            ) : null}
+                                                        </div>
+                                                    </div>
+                                                )
+                                            ) : (
+                                                <div className="text-[10px] text-white/40">
+                                                    {beatClayNote || t('正在读取这一镜的节拍白膜', 'Loading this shot’s beat clay')}
+                                                </div>
+                                            )}
+                                        </>
+                                    );
+                                })()}
                             </div>
-                            {shotWhiteModelOpen && shotWhiteModel.sheets.length ? (
+                            {beatClayOpen ? (
                                 <div
                                     className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4"
-                                    onClick={() => setShotWhiteModelOpen(false)}
+                                    onClick={() => setBeatClayOpen(false)}
                                 >
                                     <div
                                         className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#161616] shadow-2xl"
                                         onClick={(event) => event.stopPropagation()}
                                     >
                                         <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
-                                            <div className="min-w-0">
-                                                <div className="truncate text-sm font-bold text-white">
-                                                    {t('这一镜的白模', 'This shot’s white model')}
-                                                    {shotWhiteModel.beat ? ` · ${t('拍', 'Beat')} ${shotWhiteModel.beat}` : ''}
-                                                </div>
-                                                <div className="text-[11px] text-white/40">
-                                                    {t('按这一镜的分镜提示词生成的白模动画', 'White-model clip made from this shot’s prompt')}
-                                                </div>
-                                            </div>
+                                            <div className="truncate text-sm font-bold text-white">{t('这一镜的节拍白膜', 'This shot’s beat clay')}</div>
                                             <button
                                                 type="button"
-                                                onClick={() => setShotWhiteModelOpen(false)}
+                                                onClick={() => setBeatClayOpen(false)}
                                                 className="shrink-0 rounded-lg bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20"
                                                 aria-label={t('关闭白模', 'Close white model')}
                                             >
@@ -13920,29 +14163,40 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
                                             </button>
                                         </div>
                                         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-                                            {shotWhiteModel.sheets.map((sheet) => {
-                                                const full = getFullUrl(sheet.url);
-                                                const caption = sheet.name || t('白模动画', 'White-model clip');
-                                                return (
-                                                    <figure key={`${sheet.name}-${sheet.url}`} className="m-0">
-                                                        <figcaption className="mb-2 text-xs font-semibold text-white/70">{caption}</figcaption>
-                                                        {sheet.video ? (
-                                                            <video
-                                                                src={full}
-                                                                controls
-                                                                playsInline
-                                                                className="max-h-[70vh] w-full rounded-lg border border-white/10 bg-black"
-                                                            />
-                                                        ) : (
-                                                            <img
-                                                                src={full}
-                                                                alt={caption}
-                                                                className="max-h-[70vh] w-full rounded-lg border border-white/10 bg-white object-contain"
-                                                            />
-                                                        )}
-                                                    </figure>
-                                                );
-                                            })}
+                                            {shotBeatClayRows(beatClay).length > 1 ? (
+                                                shotBeatClayRows(beatClay).map((row) => (
+                                                    <div key={row.beat} className="space-y-2">
+                                                        <div className="text-xs font-semibold text-white/80">{t(`拍 ${row.beat}`, `Beat ${row.beat}`)}</div>
+                                                        <div className="grid gap-3 sm:grid-cols-2">
+                                                            {row.still ? (
+                                                                <img src={getFullUrl(row.still.url)} alt="" className="max-h-[40vh] w-full rounded-lg border border-white/10 bg-white object-contain" />
+                                                            ) : (
+                                                                <div className="flex min-h-24 items-center justify-center rounded-lg border border-white/10 text-xs text-white/40">{t('这一拍还没有白膜', 'This beat has no clay still')}</div>
+                                                            )}
+                                                            {row.motion ? (
+                                                                <video src={getFullUrl(row.motion.url)} controls playsInline className="max-h-[40vh] w-full rounded-lg border border-white/10 bg-black" />
+                                                            ) : (
+                                                                <div className="flex min-h-24 items-center justify-center rounded-lg border border-white/10 text-xs text-white/40">{t('这一拍还没有走位动画', 'This beat has no walk clip')}</div>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                ))
+                                            ) : (
+                                                <>
+                                                    {beatClay?.still?.url ? (
+                                                        <img src={getFullUrl(beatClay.still.url)} alt="" className="max-h-[70vh] w-full rounded-lg border border-white/10 bg-white object-contain" />
+                                                    ) : null}
+                                                    {beatClay?.motion_url ? (
+                                                        <video src={getFullUrl(beatClay.motion_url)} controls playsInline className="max-h-[70vh] w-full rounded-lg border border-white/10 bg-black" />
+                                                    ) : null}
+                                                </>
+                                            )}
+                                            {shotBeatClayRows(beatClay).length > 1 && beatClay?.merged && beatClay?.motion_url ? (
+                                                <div className="space-y-2">
+                                                    <div className="text-xs font-semibold text-white/80">{t('已合并的走位动画', 'Joined walk clip')}</div>
+                                                    <video src={getFullUrl(beatClay.motion_url)} controls playsInline className="max-h-[40vh] w-full rounded-lg border border-white/10 bg-black" />
+                                                </div>
+                                            ) : null}
                                         </div>
                                     </div>
                                 </div>
@@ -15690,6 +15944,7 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
                                                         ...(assetDetail.format
                                                             ? [{ label: t('格式', 'Format'), value: assetDetail.format }]
                                                             : []),
+                                                        { label: t('生成时间', 'Generated'), value: assetDetail.createdAt },
                                                     ].filter((item) => {
                                                         const value = String(item.value || '').trim();
                                                         return value && value !== '-';
@@ -15774,7 +16029,7 @@ export const ShotsView = ({ activeEpisode, projectId, project, onLog, editingSho
                                                                 <div className="text-white/90 break-all">{assetDetail.filename || assetDetail.url.split('/').pop() || '-'}</div>
                                                             </div>
                                                             <div className="col-span-2">
-                                                                <div className="text-[10px] text-muted-foreground uppercase">{t('创建时间', 'Created At')}</div>
+                                                                <div className="text-[10px] text-muted-foreground uppercase">{t('生成时间', 'Generated')}</div>
                                                                 <div className="text-white/90">{assetDetail.createdAt || '-'}</div>
                                                             </div>
                                                         </div>

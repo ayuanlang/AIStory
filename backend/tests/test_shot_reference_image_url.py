@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Shot refs use the current four-grid cell, not a derivative portrait from the previous sheet."""
+"""Shot refs follow the asset image. A cell from the previous sheet is omitted."""
+
+from types import SimpleNamespace
 
 from app.services.generation_runtime.video_ref_pipeline import (
     _collect_prompt_entity_ref_images,
     _entity_lookup_alias_keys,
+    _resolve_shot_video_panel_image_refs,
 )
 
 
@@ -47,7 +50,7 @@ def _derived(image_url, *, kind="first_cut", name="90度城门大街"):
     }
 
 
-def test_current_cell_replaces_old_derivative_portrait():
+def test_regenerated_derivative_keeps_its_own_image():
     main = _main(
         "https://cdn.example/main.jpg",
         {"右上": "https://cdn.example/tr.jpg"},
@@ -58,7 +61,11 @@ def test_current_cell_replaces_old_derivative_portrait():
         "ENV:[90度城门大街] ENV:[城门大街]",
         _lookup(main, derived),
     )
-    assert refs == ["https://cdn.example/tr.jpg"]
+    assert refs == ["https://cdn.example/derived-old.jpg"]
+
+    bare = _derived("")
+    bare_refs = _collect_prompt_entity_ref_images("ENV:[90度城门大街]", _lookup(main, bare))
+    assert bare_refs == ["https://cdn.example/tr.jpg"]
 
 
 def test_stale_cell_is_omitted_after_the_sheet_changes():
@@ -94,3 +101,26 @@ def test_character_and_special_cut_keep_their_own_image():
     assert _collect_prompt_entity_ref_images("ENV:[90度城门大街_仰天]", _lookup(main, special)) == [
         "https://cdn.example/up.jpg"
     ]
+
+
+def test_manual_panel_swaps_a_stored_cell_for_the_regenerated_image():
+    main = _main(
+        "https://cdn.example/main.jpg",
+        {"右上": "https://cdn.example/tr.jpg"},
+        "https://cdn.example/main.jpg",
+    )
+    derived = _derived("https://cdn.example/derived-new.jpg")
+    shot = SimpleNamespace(
+        video_content="ENV:[90度城门大街]",
+        prompt="",
+        image_url="",
+    )
+    tech = {
+        "video_ref_image_urls_manual": True,
+        "video_ref_image_urls": [
+            "https://cdn.example/tr.jpg",
+            "https://cdn.example/clay.jpg",
+        ],
+    }
+    refs = _resolve_shot_video_panel_image_refs(shot, tech, _lookup(main, derived))
+    assert refs == ["https://cdn.example/derived-new.jpg", "https://cdn.example/clay.jpg"]

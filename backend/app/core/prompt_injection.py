@@ -69,7 +69,11 @@ ANALYSIS_PERSIST_FIELDS = (
 logger = logging.getLogger(__name__)
 
 # Section fences are [标签开始] / [标签结束]. Pipeline keys such as [占用=已结束] are not fences.
+# Field notes [场记分析结束] / [Beat切换说明结束] are script closers, not injection sections.
 _FENCE_LABEL = r"[^\n\[\]=＝｜|]{1,48}"
+_ALLOWED_CONTENT_FENCE_RE = re.compile(
+    r"^\[\s*(?:场记分析|Beat\s*切换说明)\s*(?:开始|结束)\s*\]$"
+)
 
 _INJECTION_PATTERNS: List[tuple[str, re.Pattern[str]]] = [
     ("injection_fence_start", re.compile(rf"\[{_FENCE_LABEL}{START}\]")),
@@ -186,6 +190,16 @@ def attach_skill_watermarks(text: Any, prompt_ref: Any = "") -> str:
     return f"{source.rstrip()}\n\n{build_skill_watermark_block(skill_key).rstrip()}\n"
 
 
+def _first_injection_match(kind: str, pattern: re.Pattern[str], source: str):
+    if kind not in {"injection_fence_start", "injection_fence_end"}:
+        return pattern.search(source)
+    for match in pattern.finditer(source):
+        if _ALLOWED_CONTENT_FENCE_RE.fullmatch(match.group(0)):
+            continue
+        return match
+    return None
+
+
 def find_prompt_injection_risks(text: Any) -> List[Dict[str, str]]:
     source = str(text or "")
     if not source.strip():
@@ -198,7 +212,7 @@ def find_prompt_injection_risks(text: Any) -> List[Dict[str, str]]:
         hits.append({"kind": "prompt_leak_watermark", "snippet": snippet})
         seen.add(("prompt_leak_watermark", snippet))
     for kind, pattern in _INJECTION_PATTERNS:
-        match = pattern.search(source)
+        match = _first_injection_match(kind, pattern, source)
         if not match:
             continue
         snippet = re.sub(r"\s+", " ", match.group(0)).strip()[:80]

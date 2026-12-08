@@ -42,15 +42,25 @@ def _compact_white_model_sheets(raw: Any) -> list:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        url = str(item.get("video_url") or item.get("image_url") or "").strip()
+        image = str(item.get("image_url") or "").strip()
+        video = str(item.get("video_url") or "").strip()
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind not in {"animation", "still"}:
+            kind = "animation" if video else "still"
+        if kind == "still":
+            video = ""
+        url = video or image
         if not url:
             continue
-        kept.append({
+        row = {
             "name": str(item.get("name") or "").strip(),
             "angle": item.get("angle"),
-            "image_url": str(item.get("image_url") or url).strip(),
-            "video_url": str(item.get("video_url") or url).strip(),
-        })
+            "kind": kind,
+            "image_url": image or url,
+        }
+        if kind == "animation" and (video or url):
+            row["video_url"] = video or url
+        kept.append(row)
     return kept
 
 

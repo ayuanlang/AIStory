@@ -232,35 +232,46 @@ def create_entity(
     if incoming_attrs:
         entity.custom_attributes = incoming_attrs
 
-    normalized_name_candidates = set()
-    for raw_name in (entity.name, entity.name_en):
-        stable = str(raw_name or "").strip().lower()
-        if stable:
-            normalized_name_candidates.add(stable)
-
-    if not normalized_name_candidates:
+    incoming_name = str(entity.name or "").strip()
+    incoming_name_en = str(entity.name_en or "").strip()
+    if not incoming_name and not incoming_name_en:
         raise HTTPException(status_code=400, detail="Entity name is required")
 
     normalized_type = str(entity.type or "").strip().lower()
     entity_name_expr = func.lower(func.trim(func.coalesce(Entity.name, "")))
-    entity_name_en_expr = func.lower(func.trim(func.coalesce(Entity.name_en, "")))
 
-    from sqlalchemy import or_
     if entity.episode_id is None:
         episode_scope_filter = Entity.episode_id.is_(None)
     else:
         episode_scope_filter = Entity.episode_id == entity.episode_id
 
-    existing_entity = db.query(Entity).filter(
-        Entity.project_id == project_id,
-        episode_scope_filter,
-        _active_entity_clause(),
-        func.lower(func.trim(func.coalesce(Entity.type, ""))) == normalized_type,
-        or_(
-            entity_name_expr.in_(normalized_name_candidates),
-            entity_name_en_expr.in_(normalized_name_candidates),
-        ),
-    ).first()
+    # Identity is the registered Chinese name. A shared English name is the same
+    # person across costume variants, not the same asset row.
+    existing_entity = None
+    if incoming_name:
+        existing_entity = db.query(Entity).filter(
+            Entity.project_id == project_id,
+            episode_scope_filter,
+            _active_entity_clause(),
+            func.lower(func.trim(func.coalesce(Entity.type, ""))) == normalized_type,
+            entity_name_expr == incoming_name.lower(),
+        ).first()
+
+    from app.services.entity_name_uniqueness import reserve_unique_name_en
+
+    reserved_name_en = reserve_unique_name_en(
+        db,
+        project_id=project_id,
+        episode_id=entity.episode_id,
+        entity_type=normalized_type,
+        name=incoming_name or incoming_name_en,
+        name_en=incoming_name_en,
+        exclude_id=getattr(existing_entity, "id", None),
+    )
+    if reserved_name_en and reserved_name_en != incoming_name_en:
+        if not str(entity.base_name_en or "").strip():
+            entity.base_name_en = incoming_name_en
+        entity.name_en = reserved_name_en
 
     if existing_entity:
         existing_entity.description = entity.description or existing_entity.description
@@ -836,7 +847,10 @@ def update_entity(
 
     from types import SimpleNamespace
 
-    from app.services.script_analysis_flow.derived_env_ingest import retain_quad_sheet_image_url
+    from app.services.script_analysis_flow.derived_env_ingest import (
+        environment_opening_to_keep,
+        retain_quad_sheet_image_url,
+    )
 
     sheet_attrs = dict(custom_attrs)
     if "quad_cell_images" in update_data:
@@ -848,6 +862,9 @@ def update_entity(
         image_url=getattr(entity, "image_url", None),
         custom_attributes=sheet_attrs,
     )
+    previous_prompt = str(getattr(entity, "generation_prompt_cn", "") or "")
+    previous_description = str(getattr(entity, "description", "") or "")
+    previous_opening = str(custom_attrs.get("main_environment_opening") or "")
     if "image_url" in update_data and update_data.get("image_url") is not None:
         update_data["image_url"] = retain_quad_sheet_image_url(sheet_view, update_data.get("image_url"))
     elif any(key in update_data for key in ("quad_cell_images", "quad_sheet_image_url")):
@@ -939,6 +956,21 @@ def update_entity(
             else:
                 custom_attrs[field] = value
 
+    if (
+        str(getattr(entity, "generation_prompt_cn", "") or "") != previous_prompt
+        or str(getattr(entity, "description", "") or "") != previous_description
+        or str(custom_attrs.get("main_environment_opening") or "") != previous_opening
+    ):
+        from app.services.script_analysis_flow.layout_style_control import drop_layout_pictures
+
+        refreshed = environment_opening_to_keep(
+            str(getattr(entity, "generation_prompt_cn", "") or ""),
+            previous_opening,
+            str(getattr(entity, "description", "") or ""),
+        )
+        drop_layout_pictures(custom_attrs, opening=refreshed or previous_opening)
+        if refreshed:
+            custom_attrs["main_environment_opening"] = refreshed
     entity.custom_attributes = custom_attrs
     
     db.add(entity)

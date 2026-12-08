@@ -493,21 +493,46 @@ export function derivedCellReference(entity, entities) {
 }
 
 /**
- * Shot reference for one entity.
- * A plain angle crop uses the cell cut from the current four-grid.
- * A portrait that only exists on the previous sheet is omitted.
+ * Shot reference for one entity, the same picture the asset library shows.
+ * A regenerated derivative portrait is that image, not the four-grid crop.
+ * With no portrait, a plain angle crop uses the cell cut from the current four-grid.
+ * A portrait that is only a cell from the previous sheet is omitted.
  * Special cuts, state derivatives, and other entities keep their own image.
  */
 export function resolveShotReferenceImageUrl(entity, entities) {
     const own = String(entity?.image_url || '').trim();
     if (!isGridCropDerivedEntity(entity) || isSpecialCutDerivedEntity(entity)) return own;
-    const current = String(derivedCellReference(entity, entities)?.url || '').trim();
+    const plan = planDerivedGridCell(entity, entities);
+    const main = plan?.mainEntity;
+    const position = String(plan?.position || '').trim();
+    if (!main || !position) return own;
+    const sourceUrl = String(main.image_url || '').trim();
+    const current = String((readQuadCellImages(main, sourceUrl) || {})[position] || '').trim();
+    const stale = String((readQuadCellImages(main, '', { allowStale: true }) || {})[position] || '').trim();
+    const ownIsCell = Boolean(own && stale && sameMediaUrl(own, stale));
+    if (own && !ownIsCell) return own;
     if (current) return current;
-    const main = planDerivedGridCell(entity, entities)?.mainEntity;
-    if (!main || !own) return own;
-    const stale = readQuadCellImages(main, '', { allowStale: true }) || {};
-    if (Object.values(stale).some((url) => sameMediaUrl(url, own))) return '';
+    if (ownIsCell) return '';
     return own;
+}
+
+/** A stored four-grid crop is the previous version. Swap it for the asset's current image. */
+export function replaceSupersededEnvironmentRefUrl(url, entities, matchedEntities) {
+    const current = String(url || '').trim();
+    if (!current) return current;
+    const pool = Array.isArray(entities) ? entities : [];
+    const matched = Array.isArray(matchedEntities) ? matchedEntities : [];
+    for (const entity of matched) {
+        const resolved = String(resolveShotReferenceImageUrl(entity, pool) || '').trim();
+        if (!resolved || sameMediaUrl(resolved, current)) continue;
+        const plan = planDerivedGridCell(entity, pool);
+        const main = plan?.mainEntity;
+        const position = String(plan?.position || '').trim();
+        if (!main || !position) continue;
+        const cell = String((readQuadCellImages(main, '', { allowStale: true }) || {})[position] || '').trim();
+        if (cell && sameMediaUrl(cell, current)) return resolved;
+    }
+    return current;
 }
 
 function savedQuadCellUrl(quad, position) {
@@ -1024,12 +1049,66 @@ export function quadImagePrompt(text) {
         .join('\n\n');
 }
 
-export const WHITE_MODEL_QUAD_NOTE = '朝向参考：第一张参考图是这一处的白模四宫。左上望北，右上望东，左下望南，右下望西。它只锁定每一格里每一具哪一面朝哪。台、床、柜、门的长边、短边、哪一面朝外，门在哪一面墙上、开着还是关着，都照同一格。成图仍按后面的文字画成四宫，格与白模一一对应。朝向边上的短划只标这一面，成图不画这道短划。颜色、材质、纹样、光线和光比按后面的文字。不把白底、黑线和没有明暗的表面画进成图。文字里点名、白模上没有的枕、杯、盏按文字补上。';
+export const WHITE_MODEL_QUAD_NOTE = '朝向参考：第一张参考图是这一处的白模线稿四宫。左上望北，右上望东，左下望南，右下望西。线只标每一具的外轮廓。它只锁定每一格里每一具哪一面朝哪。台、床、柜、门的长边、短边、哪一面朝外，门在哪一面墙上、开着还是关着，都照同一格。大小和位置照线稿。不抄白模的具体块体。外形按后面的文字画成这一类的常规形体，桌是台面，椅是座加靠背，床是床面。成图仍按后面的文字画成四宫，格与线稿一一对应。黑线不画进成图。颜色、材质、纹样、光线和光比按后面的文字。文字里点名、线稿上没有的枕、杯、盏按文字补上。';
 
-const WHITE_MODEL_NOTE_RE = /^(?:弱参考：|朝向参考：)?第一张参考图(?:是同一处的白模|是这一处的白模全景|是这一处的白模四宫|只锁定每一格里哪一面朝向镜头)[\s\S]*?(?=\n\n|$)/;
+const WHITE_MODEL_NOTE_RE = /^(?:弱参考：|朝向参考：)?第一张参考图(?:是同一处的白模|是这一处的白模全景|是这一处的白模四宫|是这一处的白模线稿四宫|只锁定每一格里哪一面朝向镜头)[\s\S]*?(?=\n\n|$)/;
 
 export function whiteModelReferenceUrl(entity) {
     return String(readAttrs(entity).layout_image_url || '').trim();
+}
+
+export function whiteModelLineUrl(entity) {
+    return String(readAttrs(entity).layout_line_url || '').trim();
+}
+
+/** The picture the image call actually receives: line sheet, then contour, then clay. */
+export function whiteModelPaintUrl(entity) {
+    const attrs = readAttrs(entity);
+    return String(attrs.layout_line_url || attrs.layout_control_url || attrs.layout_image_url || '').trim();
+}
+
+export function layoutPlateUrl(entity) {
+    return String(readAttrs(entity).layout_plate_url || '').trim();
+}
+
+/** The environment whose layout plate and room script move the camera. */
+export function owningLayoutEntity(entity, entities) {
+    if (!isEnvironmentEntity(entity)) return null;
+    if (isMainEnvironmentEntity(entity)) {
+        return layoutPlateUrl(entity) ? entity : null;
+    }
+    const owner = findOwningMainEnvironment(entity, entities);
+    return owner && layoutPlateUrl(owner) ? owner : null;
+}
+
+export function withFreshLayoutPictures(entity, freshById) {
+    const stableId = String(entity?.id || '').trim();
+    const fresh = stableId && freshById ? freshById[stableId] : null;
+    if (!fresh) return entity;
+    const attrs = readAttrs(entity);
+    const image = String(attrs.layout_image_url || '').trim();
+    const plate = String(attrs.layout_plate_url || '').trim();
+    if (image === String(fresh.layout_image_url || '').trim() && plate === String(fresh.layout_plate_url || '').trim()) {
+        delete freshById[stableId];
+        return entity;
+    }
+    const previous = String(fresh.previousUrl || '').trim();
+    const serverStillOnPrevious = Boolean(image) && image === previous;
+    const serverNotWrittenYet = !image && !previous;
+    if (serverStillOnPrevious || serverNotWrittenYet) {
+        return {
+            ...entity,
+            custom_attributes: {
+                ...attrs,
+                layout_image_url: fresh.layout_image_url,
+                ...(fresh.layout_plate_url ? { layout_plate_url: fresh.layout_plate_url } : {}),
+                ...(fresh.layout_control_url ? { layout_control_url: fresh.layout_control_url } : {}),
+                ...(fresh.layout_line_url ? { layout_line_url: fresh.layout_line_url } : {}),
+            },
+        };
+    }
+    delete freshById[stableId];
+    return entity;
 }
 
 function environmentNamed(entities, name) {
@@ -1104,7 +1183,7 @@ export function withWhiteModelEditInstruction(instruction, whiteModel) {
 }
 
 export function applyWhiteModelQuadReference(prompt, refs, entity) {
-    const url = whiteModelReferenceUrl(entity);
+    const url = whiteModelPaintUrl(entity);
     const text = String(prompt || '').trim().replace(WHITE_MODEL_NOTE_RE, '').trim();
     const list = [...new Set((refs || []).map((item) => String(item || '').trim()).filter(Boolean))];
     if (!url) return { prompt: text, refs: list };

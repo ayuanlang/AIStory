@@ -1062,6 +1062,54 @@ def _bind_generated_media_to_shot(
         return None
 
 
+def _review_main_style_sheet(entity: Any, attrs: Dict[str, Any], image_url: str, current_user: Any) -> tuple:
+    """A local style sheet is checked against the clay, then cut into four cells."""
+    try:
+        from app.core.config import settings
+        from app.services.script_analysis_flow.environment_consistency import (
+            is_derived_environment_entity,
+            is_environment_entity,
+            is_main_environment_entity,
+        )
+        from app.services.script_analysis_flow.environment_layout_job import _upload_layout_bytes
+        from app.services.script_analysis_flow.layout_style_control import (
+            contours_hold,
+            local_upload_file,
+            split_quad_image,
+        )
+        from PIL import Image
+    except Exception:
+        return image_url, attrs
+    if not is_environment_entity(entity) or is_derived_environment_entity(entity) or not is_main_environment_entity(entity):
+        return image_url, attrs
+    upload_dir = str(getattr(settings, "UPLOAD_DIR", "") or "")
+    clay_path = local_upload_file(str(attrs.get("layout_image_url") or ""), upload_dir)
+    painted_path = local_upload_file(image_url, upload_dir)
+    if not clay_path or not painted_path:
+        return image_url, attrs
+    try:
+        clay = Image.open(clay_path).convert("RGB")
+        painted = Image.open(painted_path).convert("RGB")
+        if not contours_hold(clay, painted):
+            attrs["style_contour"] = "留白模"
+            kept = str(attrs.get("layout_image_url") or "").strip()
+            return kept or image_url, attrs
+        cells = {}
+        user_id = int(getattr(current_user, "id", 0) or 0)
+        for name, cell in split_quad_image(painted).items():
+            import io
+
+            buffer = io.BytesIO()
+            cell.save(buffer, format="PNG")
+            cells[name] = _upload_layout_bytes(buffer.getvalue(), user_id)
+        attrs["quad_cell_images"] = {"source_url": image_url, "cells": cells}
+        attrs["style_contour"] = "通过"
+        attrs["style_paint"] = "先生成再改"
+    except Exception:
+        return image_url, attrs
+    return image_url, attrs
+
+
 def _bind_generated_media_to_entity(db: Session, current_user: User, req: Any, media_url: Optional[str], oss_uploaded_success: Optional[bool] = None) -> None:
     if not media_url:
         return
@@ -1187,8 +1235,27 @@ def _bind_generated_media_to_entity(db: Session, current_user: User, req: Any, m
     )
     if oss_uploaded_success is not None:
         tech_attrs["oss_uploaded_success"] = oss_uploaded_success
-        entity.custom_attributes = tech_attrs
 
+    stable_media_url, tech_attrs = _review_main_style_sheet(
+        entity,
+        tech_attrs,
+        stable_media_url,
+        current_user,
+    )
+    stored_raw = db.query(Entity.custom_attributes).filter(Entity.id == entity.id).scalar()
+    stored_attrs = stored_raw if isinstance(stored_raw, dict) else {}
+    for key in (
+        "layout_image_url",
+        "layout_plate_url",
+        "layout_control_url",
+        "layout_script",
+        "layout_boxes",
+        "layout_opening_digest",
+    ):
+        stored_value = stored_attrs.get(key)
+        if stored_value and stored_value != tech_attrs.get(key):
+            tech_attrs[key] = stored_value
+    entity.custom_attributes = tech_attrs
     entity.image_url = stable_media_url
     db.add(entity)
     db.commit()

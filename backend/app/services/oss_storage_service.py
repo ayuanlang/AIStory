@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import urllib.parse
+from collections import OrderedDict
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
@@ -64,6 +65,62 @@ _GRSAI_DIRECT_PLACEHOLDER_HOSTS = {"auto"}
 _db_pool_cache_lock = threading.Lock()
 _db_pool_load_lock = threading.Lock()
 _db_pool_cache: Dict[str, Tuple[float, Optional[List[SimpleNamespace]]]] = {}
+# Presigned GET URLs last for days. List endpoints used to sign every row on
+# every poll, which rewrote the query string and forced the browser to reload.
+# Reuse a signature until this much life is left, then sign again.
+_PRESIGN_URL_CACHE_MAX = 4096
+_presign_url_cache_lock = threading.Lock()
+_presign_url_cache: "OrderedDict[Tuple, Tuple[str, float]]" = OrderedDict()
+
+
+def _presign_reuse_margin_seconds(expires: int) -> int:
+    """How early to sign again. A 7-day URL is reused until its last hour."""
+    expires = max(60, int(expires or 0))
+    margin = min(3600, max(60, expires // 10))
+    if margin >= expires:
+        margin = max(1, expires // 5)
+    return margin
+
+
+def _presign_url_cache_key(pool, key: str, cred, expires: int) -> Tuple:
+    return (
+        str(getattr(pool, "endpoint", "") or ""),
+        str(getattr(pool, "bucket", "") or ""),
+        str(getattr(cred, "access_key", "") or ""),
+        str(getattr(cred, "session_token", "") or ""),
+        str(key or ""),
+        int(expires),
+    )
+
+
+def _lookup_presigned_get_url(pool, key: str, cred, expires: int) -> str:
+    identity = _presign_url_cache_key(pool, key, cred, expires)
+    now = time.time()
+    with _presign_url_cache_lock:
+        hit = _presign_url_cache.get(identity)
+        if not hit:
+            return ""
+        signed, valid_until = hit
+        if signed and now < float(valid_until):
+            _presign_url_cache.move_to_end(identity)
+            return str(signed)
+        _presign_url_cache.pop(identity, None)
+    return ""
+
+
+def _store_presigned_get_url(pool, key: str, cred, expires: int, signed: str) -> None:
+    signed = str(signed or "").strip()
+    if not signed or cred is None:
+        return
+    margin = _presign_reuse_margin_seconds(expires)
+    identity = _presign_url_cache_key(pool, key, cred, expires)
+    valid_until = time.time() + max(1, int(expires) - margin)
+    with _presign_url_cache_lock:
+        _presign_url_cache[identity] = (signed, valid_until)
+        _presign_url_cache.move_to_end(identity)
+        overflow = len(_presign_url_cache) - _PRESIGN_URL_CACHE_MAX
+        for _ in range(max(0, overflow)):
+            _presign_url_cache.popitem(last=False)
 
 
 def _visible_info(message: str, *args: Any) -> None:
@@ -1322,16 +1379,7 @@ class OSSStorageService:
         if not _env_bool("OSS_ALLOW_PRESIGNED_URL", "TOS_ALLOW_PRESIGNED_URL", "QINIU_ALLOW_PRESIGNED_URL", default=True):
             return ""
 
-        try:
-            url = client.generate_presigned_url(
-                "get_object",
-                Params={"Bucket": pool.bucket, "Key": key},
-                ExpiresIn=int(getattr(pool, "presign_expires_seconds", 7 * 24 * 3600)),
-            )
-            return url
-        except Exception as exc:
-            logger.warning("OSS presign failed | key=%s err=%s", key, exc)
-            return ""
+        return self._presign_get_url(client, pool, key, cred)
 
     def _build_upload_extra_args(
         self,
@@ -2197,7 +2245,7 @@ class OSSStorageService:
             # Grsai already stored this object on Cloudflare. Sign it; do not
             # treat the placeholder host as a file that still needs uploading.
             if self._is_cloudflare_provider(pool) and self._grsai_direct_object_key_from_path(key):
-                signed = self._presign_get_url(client, pool, key)
+                signed = self._presign_get_url(client, pool, key, cred)
                 return str(signed or raw)
             refreshed = self._build_public_url(client, pool, key, cred)
             return str(refreshed or raw)
@@ -2205,18 +2253,28 @@ class OSSStorageService:
             logger.warning("OSS refresh_url failed | key=%s err=%s", key, exc)
             return raw
 
-    def _presign_get_url(self, client, pool, key: str) -> str:
+    def _presign_get_url(self, client, pool, key: str, cred=None) -> str:
         try:
             expires = int(getattr(pool, "presign_expires_seconds", 7 * 24 * 3600) or (7 * 24 * 3600))
-            signed = client.generate_presigned_url(
+        except (TypeError, ValueError):
+            expires = 7 * 24 * 3600
+        expires = max(60, expires)
+        if cred is not None:
+            cached = _lookup_presigned_get_url(pool, key, cred, expires)
+            if cached:
+                return cached
+        try:
+            signed = str(client.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": pool.bucket, "Key": key},
                 ExpiresIn=expires,
-            )
-            return str(signed or "")
+            ) or "")
         except Exception as exc:
             logger.warning("OSS presign failed | key=%s err=%s", key, exc)
             return ""
+        if cred is not None:
+            _store_presigned_get_url(pool, key, cred, expires, signed)
+        return signed
 
     def delete_url(self, url: str) -> bool:
         pool, key = self._extract_managed_target(url)

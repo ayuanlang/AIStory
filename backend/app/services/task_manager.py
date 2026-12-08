@@ -61,6 +61,7 @@ def _resolve_async_task_worker_threads() -> int:
 
 
 _ASYNC_TASK_WORKER_THREADS = _resolve_async_task_worker_threads()
+_PROCESS_EXIT_BEFORE_MODEL_ERROR = "进程在模型请求发出前退出，请再重跑一次。"
 
 # Global task store  {task_id: _TaskRecord}
 _tasks: Dict[str, "_TaskRecord"] = {}
@@ -560,6 +561,17 @@ def submit(fn: Callable[[], Any], *, user_id: Optional[int] = None, kind: str = 
                     rec.error = str(exc)
                 logger.error("Task %s (%s) failed: %s\n%s", task_id, kind, exc, traceback.format_exc())
         finally:
+            # SystemExit on reload is not an Exception. The node is already
+            # "running", but the provider call never left. Record that.
+            if rec.status in {"pending", "running"} and not rec.cancel_requested:
+                rec.status = "failed"
+                rec.error = _PROCESS_EXIT_BEFORE_MODEL_ERROR
+                rec.error_code = 503
+                logger.warning(
+                    "Task %s (%s) exited before the model call",
+                    task_id,
+                    kind,
+                )
             rec.finished_at = time.time()
             full_for_db = rec.result
             _save_task_to_db(rec, result_override=full_for_db)
@@ -573,6 +585,46 @@ def submit(fn: Callable[[], Any], *, user_id: Optional[int] = None, kind: str = 
     return task_id
 
 
+def fail_orphaned_async_tasks() -> int:
+    """Mark pending/running rows left by a dead process as failed.
+
+    This process has no worker for those ids. Leaving them running makes the
+    client poll until the age limit while the model call never starts.
+    """
+    try:
+        _ensure_db_table_ready()
+        if not _DB_TABLE_READY:
+            return 0
+        from sqlalchemy import text
+        from app.db.session import SessionLocal
+
+        db = SessionLocal()
+        try:
+            result = db.execute(
+                text(
+                    """
+                    UPDATE async_tasks
+                    SET status = 'failed',
+                        error = :error,
+                        error_code = 503,
+                        finished_at = COALESCE(finished_at, :now)
+                    WHERE status IN ('pending', 'running')
+                    """
+                ),
+                {"error": _PROCESS_EXIT_BEFORE_MODEL_ERROR, "now": time.time()},
+            )
+            db.commit()
+            count = int(result.rowcount or 0)
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.warning("orphan async task sweep failed: %s", exc)
+        return 0
+    if count:
+        logger.warning("Marked %s orphaned async task(s) failed after process start", count)
+    return count
+
+
 def get_status(task_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """
     Return task status dict, or None if not found.
@@ -583,6 +635,19 @@ def get_status(task_id: str, user_id: Optional[int] = None) -> Optional[Dict[str
         return None
     if user_id is not None and rec.user_id is not None and rec.user_id != user_id:
         return None
+
+    if rec.status in {"pending", "running"} and rec.finished_at:
+        # The worker already left. A reload saved finished_at while status
+        # was still running, so polling would wait forever with no model call.
+        rec.status = "failed"
+        rec.error = rec.error or _PROCESS_EXIT_BEFORE_MODEL_ERROR
+        rec.error_code = rec.error_code or 503
+        _save_task_to_db(rec)
+        logger.warning(
+            "Task %s was running after its worker exited | kind=%s",
+            rec.task_id,
+            rec.kind,
+        )
 
     if rec.status in {"pending", "running"}:
         now_ts = time.time()

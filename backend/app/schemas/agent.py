@@ -49,3 +49,5 @@ class AnalyzeSceneRequest(BaseModel):
     target_scene_ids: Optional[List[str]] = None
     # User-written requirement for this node. Injected into the user prompt when non-empty.
     node_advanced_spec: Optional[str] = None
+    # Scene white-model pictures. Staging reads them with the text.
+    reference_image_urls: Optional[List[str]] = None

@@ -116,6 +116,61 @@ const sliceFrom = (text, start, end) => {
     return String(text.slice(start, stop) || '').trim();
 };
 
+const PLACEMENT_MAP_RE = /【角色道具(?:世界|宫格)分布图】/;
+
+const placementMapSlice = (chunk) => {
+    const text = String(chunk || '');
+    const at = text.search(PLACEMENT_MAP_RE);
+    if (at < 0) return '';
+    const rest = text.slice(at);
+    const stop = rest.search(/\n[ \t]*`?\[(?:BEAT_|SCENE_|SCENES_BLOCK_)/i);
+    return (stop >= 0 ? rest.slice(0, stop) : rest).trim();
+};
+
+export const splitLayoutBeat = (body) => {
+    const text = String(body || '').replace(/\r\n/g, '\n');
+    const worldAt = sectionIndex(text, '角色道具世界分布图');
+    const legacyAt = sectionIndex(text, '角色道具宫格分布图');
+    const starts = [worldAt, legacyAt].filter((index) => index >= 0);
+    if (!starts.length) return { prose: text.trim(), map: '' };
+    const start = Math.min(...starts);
+    return {
+        prose: text.slice(0, start).trim(),
+        map: text.slice(start).trim(),
+    };
+};
+
+export const withLayoutPlacementMaps = (text, beats) => {
+    const source = String(text || '').replace(/\r\n/g, '\n');
+    const rows = Array.isArray(beats) ? beats : [];
+    if (!source.trim() || !rows.length) return rows;
+    const startRe = new RegExp(BEAT_START_RE.source, 'gi');
+    const endRe = new RegExp(BEAT_END_RE.source, 'gi');
+    const starts = [];
+    let match;
+    while ((match = startRe.exec(source)) !== null) {
+        starts.push({ index: match.index, endPos: match.index + match[0].length });
+    }
+    if (!starts.length || starts.length !== rows.length) return rows;
+    return rows.map((beat, idx) => {
+        const body = String(beat?.body || '').trim();
+        if (PLACEMENT_MAP_RE.test(body)) return beat;
+        const nextStart = idx + 1 < starts.length ? starts[idx + 1].index : source.length;
+        endRe.lastIndex = starts[idx].endPos;
+        const endMatch = endRe.exec(source);
+        const endPos = (endMatch && endMatch.index <= nextStart)
+            ? endMatch.index + endMatch[0].length
+            : starts[idx].endPos;
+        const parts = [
+            idx === 0 ? placementMapSlice(source.slice(0, starts[0].index)) : '',
+            body,
+            placementMapSlice(source.slice(endPos, nextStart)),
+        ].filter(Boolean);
+        if (parts.length === 1 && parts[0] === body) return beat;
+        return { ...beat, body: parts.join('\n') };
+    });
+};
+
 export const splitStagingBeat = (body) => {
     const text = String(body || '').replace(/\r\n/g, '\n');
     const setupAt = sectionIndex(text, '建置');
@@ -321,7 +376,11 @@ export const buildBeatViewerScenes = (resultsMap) => {
         const nodes = emptyNodes();
         NODE_KEYS.forEach((key) => {
             const text = String(record[key] || '').trim();
-            nodes[key] = { text, beats: parseNodeBeats(text) };
+            const beats = parseNodeBeats(text);
+            nodes[key] = {
+                text,
+                beats: key === 'layout' ? withLayoutPlacementMaps(text, beats) : beats,
+            };
         });
         let beatIds = unionBeatIds(nodes);
         const hasText = NODE_KEYS.some((key) => nodes[key].text);
@@ -396,25 +455,27 @@ const readLayoutImageUrl = (entity) => {
             attrs = {};
         }
     }
-    return String(attrs.layout_image_url || '').trim();
+    return String(attrs.layout_line_url || attrs.layout_control_url || attrs.layout_image_url || '').trim();
 };
 
 export const framingEnvironmentNames = (text) => {
     const names = [];
-    const blockRe = /【白模测算】([\s\S]*?)【\/白模测算】/g;
-    let block = blockRe.exec(String(text || ''));
-    while (block) {
-        String(block[1] || '').split(/\r?\n/).forEach((line) => {
-            const raw = String(line || '').trim();
-            if (!raw || /(?:^|[｜|])(?:具|人|件)=/.test(raw)) return;
-            const match = /(?:^|[｜|])环境=([^｜|\r\n]+)/.exec(raw);
-            const name = String(match?.[1] || '').trim();
-            if (name && !names.some((item) => compactEnvironmentName(item) === compactEnvironmentName(name))) {
-                names.push(name);
-            }
-        });
-        block = blockRe.exec(String(text || ''));
-    }
+    const add = (raw) => {
+        const name = String(raw || '').split(/[｜|]/)[0].trim();
+        if (!name || name.includes('=') || names.some((item) => compactEnvironmentName(item) === compactEnvironmentName(name))) return;
+        names.push(name);
+    };
+    String(text || '').split(/\r?\n/).forEach((line) => {
+        const raw = String(line || '').trim();
+        if (!raw || /(?:^|[｜|])(?:具|人|件)=/.test(raw)) return;
+        const occupy = /(?:^|[｜|])占用=([^｜|\r\n]+)/.exec(raw);
+        if (occupy) add(occupy[1]);
+        if (raw.startsWith('环境=')) add(raw.slice('环境='.length));
+        if (raw.startsWith('开场=')) {
+            const parts = raw.split(/[｜|]/);
+            if (parts[1]) add(parts[1]);
+        }
+    });
     return names;
 };
 
@@ -567,11 +628,17 @@ export const shotWhiteModelSheets = (shot) => {
         ? shot.whiteModels
         : (Array.isArray(notes.white_model_sheets) ? notes.white_model_sheets : []);
     return raw.map((item) => {
-        const url = String(item?.video_url || item?.url || item?.image_url || '').trim();
+        const image = String(item?.image_url || item?.url || '').trim();
+        const videoUrl = String(item?.video_url || '').trim();
+        const kind = item?.kind === 'still' || (!videoUrl && item?.kind !== 'animation' && !item?.video)
+            ? 'still'
+            : 'animation';
+        const url = kind === 'still' ? (image || videoUrl) : (videoUrl || image);
         return {
             name: String(item?.name || '').trim(),
             url,
-            video: Boolean(item?.video_url) || Boolean(item?.video) || /\.mp4(\?|$)/i.test(url),
+            kind,
+            video: kind === 'animation' && (Boolean(videoUrl) || Boolean(item?.video) || /\.mp4(\?|$)/i.test(url)),
         };
     }).filter((item) => item.url);
 };

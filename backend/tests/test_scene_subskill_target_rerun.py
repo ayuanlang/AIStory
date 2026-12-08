@@ -599,6 +599,42 @@ def test_framing_seed_strips_backtick_and_orphan_grid_maps():
     assert "【角色道具宫格分布图】" not in combat_seed
 
 
+def test_world_layout_keeps_placement_map_while_dropping_camera_lock():
+    from app.services.scene_subskill_pipeline_runner import strip_prior_derived_environment_sections
+
+    draft = (
+        "[SCENE_START:EP01_SC01]\n"
+        "【全场调度】\n"
+        "开场=CHAR:[@甲]｜锚=八仙桌北椅｜X=轴上｜Y=轴上｜Z=椅面\n"
+        "【/全场调度】\n"
+        "[BEAT_START:1]\n"
+        "甲坐在椅上。\n"
+        "【取景锁定】\n"
+        "当前环境=ENV:[茶室]｜景别=MCU｜构图=中心｜镜头角度=平\n"
+        "【角色道具世界分布图】\n"
+        "物理建置变=变\n"
+        "人=CHAR:[@甲]｜东=0｜北=0.4｜底=0.45｜沿东=0.45｜沿北=0.25｜高=1.25｜姿态=坐｜朝向=南\n"
+        "基准=主环境:茶室｜轴=X线=东西，东为正\n"
+        "CHAR:[@甲]｜在场=仍在｜方式=相对｜锚=八仙桌北椅｜X=轴上｜Y=轴上｜Z=椅面｜姿态=坐｜朝向=南\n"
+        "[BEAT_END:1]\n"
+        "[SCENE_END:EP01_SC01]"
+    )
+    kept = strip_prior_derived_environment_sections(draft, keep_world_map=True)
+    assert "甲坐在椅上。" in kept
+    assert "【全场调度】" in kept
+    assert "【角色道具世界分布图】" in kept
+    assert "物理建置变=变" in kept
+    assert "方式=相对" in kept
+    assert "基准=主环境:茶室" in kept
+    assert "【取景锁定】" not in kept
+    assert "景别=MCU" not in kept
+
+    dropped = strip_prior_derived_environment_sections(draft)
+    assert "甲坐在椅上。" in dropped
+    assert "【角色道具世界分布图】" not in dropped
+    assert "方式=相对" not in dropped
+
+
 def test_filter_subskill_tasks_matches_canonical_and_tail():
     tasks = [
         {"scene_id": "EP01_SC01", "scene_order": 1},

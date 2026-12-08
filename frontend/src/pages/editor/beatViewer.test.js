@@ -14,8 +14,10 @@ import {
     parseNodeBeats,
     sceneWhiteModelSheets,
     shotsCoveringBeat,
+    splitLayoutBeat,
     splitStagingBeat,
     WHOLE_NODE_BEAT_ID,
+    withLayoutPlacementMaps,
 } from './beatViewer.js';
 
 const drama = `
@@ -123,6 +125,40 @@ describe('buildBeatViewerScenes', () => {
         assert.doesNotMatch(findNodeBeat(scenes[0].nodes.framing, '1').body, /全场调度/);
     });
 
+    it('shows the world placement map on the physical-layout beat', () => {
+        const inside = [
+            '[BEAT_START:1]',
+            '甲坐在椅上。',
+            '【角色道具世界分布图】',
+            '物理建置变=变',
+            'CHAR:[@甲]｜方式=相对｜锚=八仙桌北椅｜X=轴上｜Y=轴上｜Z=椅面',
+            '[BEAT_END:1]',
+        ].join('\n');
+        const parts = splitLayoutBeat(parseNodeBeats(inside)[0].body);
+        assert.match(parts.prose, /甲坐在椅上/);
+        assert.match(parts.map, /【角色道具世界分布图】/);
+        assert.match(parts.map, /方式=相对/);
+        assert.doesNotMatch(parts.prose, /方式=相对/);
+
+        const outside = [
+            '【全场调度】',
+            '开场=CHAR:[@甲]',
+            '[BEAT_START:1]',
+            '甲坐在椅上。',
+            '[BEAT_END:1]',
+            '【角色道具世界分布图】',
+            '物理建置变=不变',
+            'CHAR:[@甲]｜方式=相对｜锚=椅｜X=轴上｜Y=轴上｜Z=椅面',
+            '[BEAT_STREAM_END]',
+        ].join('\n');
+        const beat = withLayoutPlacementMaps(outside, parseNodeBeats(outside))[0];
+        assert.match(beat.body, /甲坐在椅上/);
+        assert.match(beat.body, /【角色道具世界分布图】/);
+        assert.match(beat.body, /物理建置变=不变/);
+        assert.doesNotMatch(beat.body, /BEAT_STREAM_END/);
+        assert.doesNotMatch(beat.body, /全场调度/);
+    });
+
     it('fills a missing layout draft from the world-layout pipeline block', () => {
         const merged = mergePipelineSceneBlocks(
             {},
@@ -219,7 +255,29 @@ describe('storyboard beat trace', () => {
         assert.equal(shots[0].whiteModels.length, 1);
         assert.equal(shots[0].whiteModels[0].name, '0度客栈大堂');
         assert.equal(shots[0].whiteModels[0].video, true);
+        assert.equal(shots[0].whiteModels[0].kind, 'animation');
         assert.equal(shots[0].whiteModels[0].url, '/uploads/a.mp4');
+    });
+
+    it('keeps a shot white-model still as an image of the opening pose', () => {
+        const shots = normalizeStoryboardShots([
+            {
+                id: 3,
+                shot_id: 'EP01_SC01_SH01',
+                shot_logic_cn: '合镜Beat=Beat1｜Duration=4',
+                technical_notes: JSON.stringify({
+                    white_model_sheets: [
+                        { name: '0度客栈大堂', kind: 'still', image_url: '/uploads/b.png' },
+                        { name: '0度客栈大堂', kind: 'animation', video_url: '/uploads/a.mp4', image_url: '/uploads/a.mp4' },
+                    ],
+                }),
+            },
+        ]);
+        assert.equal(shots[0].whiteModels.length, 2);
+        assert.equal(shots[0].whiteModels[0].kind, 'still');
+        assert.equal(shots[0].whiteModels[0].video, false);
+        assert.equal(shots[0].whiteModels[0].url, '/uploads/b.png');
+        assert.equal(shots[0].whiteModels[1].video, true);
     });
 
     it('shows an unsplit node draft against a beat selected from another node', () => {
@@ -334,6 +392,12 @@ describe('storyboard beat trace', () => {
             { id: 2, name: '客栈大堂', type: 'environment', custom_attributes: { layout_image_url: 'https://cdn.example/panorama.png' } },
         ], null);
         assert.equal(newer[0].image_url, 'https://cdn.example/panorama.png');
+        const fromBeat = sceneWhiteModelSheets({
+            nodes: {
+                layout: { text: '[BEAT_START:1]\n占用=客栈大堂\n人=CHAR:[@甲]｜东=0｜北=0\n[BEAT_END:1]' },
+            },
+        }, entities, null);
+        assert.deepEqual(fromBeat.map((item) => item.name), ['客栈大堂']);
         const fromLayout = sceneWhiteModelSheets({
             nodes: {
                 layout: {

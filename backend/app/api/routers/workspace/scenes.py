@@ -17,6 +17,7 @@ from app.schemas.scene import (  # noqa: E402,F401
     SceneOut,
     ScenePurgeRequest,
     SceneRegenerateRequest,
+    SceneBeatWhiteModelRequest,
     SceneScoreGenerateRequest,
     SceneWhiteModelRequest,
 )
@@ -1087,6 +1088,100 @@ async def generate_episode_scene_white_model(
             user_id=user_id,
             username=username,
             framing_text=framing,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _scene_step_text(mapping: dict, scene_id: str, names: tuple) -> str:
+    from app.services.script_analysis_flow.analyze_scene_stages import same_scene_result_keys
+
+    keys = []
+    for key in [str(scene_id or "").strip(), *same_scene_result_keys(mapping, scene_id)]:
+        if key and key not in keys:
+            keys.append(key)
+    for key in keys:
+        steps = mapping.get(key)
+        if not isinstance(steps, dict):
+            continue
+        for name in names:
+            text = str(steps.get(name) or "").strip()
+            if text:
+                return text
+    return ""
+
+
+def _environment_layout_boards(db: Session, project_id: int, episode_id: int, layout_text: str) -> dict:
+    from app.services.script_analysis_flow.scene_clay import load_environment_layout_boards
+
+    return load_environment_layout_boards(db, int(project_id), int(episode_id), layout_text)
+
+
+@router.get("/episodes/{episode_id}/scene-beat-white-model")
+def read_episode_beat_white_model(
+    episode_id: int,
+    scene_marker: str,
+    beat_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.script_analysis_flow.scene_clay import read_beat_white_model
+
+    episode = db.query(Episode).filter(Episode.id == episode_id, _active_episode_clause()).first()
+    if not episode:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    _require_project_access(db, episode.project_id, current_user)
+    return read_beat_white_model(
+        int(episode.project_id or 0),
+        int(episode_id),
+        str(scene_marker or "").strip(),
+        str(beat_id or "").strip(),
+    )
+
+
+@router.post("/episodes/{episode_id}/scene-beat-white-model")
+async def generate_episode_beat_white_model(
+    episode_id: int,
+    body: SceneBeatWhiteModelRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.services.db_session_utils import _release_db_connection
+    from app.services.script_analysis_flow.analyze_scene_stages import load_scene_subskill_results_map
+    from app.services.script_analysis_flow.scene_clay import generate_beat_white_model
+
+    episode = db.query(Episode).filter(Episode.id == episode_id, _active_episode_clause()).first()
+    if not episode:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    _require_project_access(db, episode.project_id, current_user)
+    scene_id = str(body.scene_marker or "").strip()
+    beat_id = str(body.beat_id or "").strip()
+    if not scene_id or not beat_id:
+        raise HTTPException(status_code=400, detail="没有场次或节拍")
+    mapping = load_scene_subskill_results_map(db, episode_id)
+    layout = _scene_step_text(mapping, scene_id, ("layout", "world_layout"))
+    framing = _scene_step_text(mapping, scene_id, ("framing", "derived_framing"))
+    if not layout:
+        raise HTTPException(status_code=400, detail="物理编排还没有成稿")
+    boards = _environment_layout_boards(db, int(episode.project_id or 0), int(episode_id), layout)
+    scripts = {name: str(row.get("script") or "") for name, row in boards.items() if str(row.get("script") or "").strip()}
+    plates = {name: str(row.get("plate") or "") for name, row in boards.items() if str(row.get("plate") or "").strip()}
+    project_id = int(episode.project_id or 0)
+    user_id = int(current_user.id or 0)
+    _release_db_connection(db, "beat_white_model")
+    try:
+        return await generate_beat_white_model(
+            project_id=project_id,
+            episode_id=int(episode_id),
+            scene_id=scene_id,
+            beat_id=beat_id,
+            kind=str(body.kind or "physical"),
+            user_id=user_id,
+            username=str(getattr(current_user, "username", "") or ""),
+            layout_text=layout,
+            framing_text=framing,
+            layout_scripts=scripts,
+            layout_plates=plates,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

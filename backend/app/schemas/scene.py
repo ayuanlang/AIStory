@@ -63,6 +63,12 @@ class SceneWhiteModelRequest(BaseModel):
     scene_marker: str
 
 
+class SceneBeatWhiteModelRequest(BaseModel):
+    scene_marker: str
+    beat_id: str
+    kind: str = "physical"
+
+
 class SceneRegenerateRequest(BaseModel):
     user_requirements: str
     prompt_file: Optional[str] = "scene_regenerate.txt"

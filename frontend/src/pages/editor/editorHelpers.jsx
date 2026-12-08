@@ -3,7 +3,7 @@ import { Loader2, Video, RefreshCw } from 'lucide-react';
 import { API_URL, BASE_URL, ASSET_BASE_URL } from '../../config';
 import { createEntity, regenerateScene, batchSupplementMissingEntities } from '../../services/api';
 import { normalizeEntityToken, entityTokenMatchesName, extractEntityRawNamesFromPrompt } from '../../lib/entityToken';
-import { resolveShotReferenceImageUrl, sameMediaUrl } from './derivedGridRegen';
+import { replaceSupersededEnvironmentRefUrl, resolveShotReferenceImageUrl, sameMediaUrl } from './derivedGridRegen';
 import { unmatchedTypedEntityRefs } from './shotRefSlots';
 
 const TOS_OBJECT_HOST_RE = /(?:^|\.)tos-(?:s3-)?[a-z0-9-]+\.(volces|ivolces)\.com(?:[/:?]|$)/i;
@@ -1909,12 +1909,27 @@ export const resolveShotVideoActiveRefs = ({
     // Only stick to stored URLs after explicit manual edits.
     // Auto mode always rebuilds from the current episode entity pool so
     // earlier-episode image URLs do not remain sticky in technical_notes.
+    // A stored four-grid crop is still swapped for the asset's current image
+    // after that environment is regenerated.
     const usingStoredVideoRefs = Boolean(isManualOverride && storedVideoRefs);
     let activeRefs = usingStoredVideoRefs
         ? [...storedVideoRefs]
         : buildAutoVideoRefList(shotLike, tech, resolvedVideoMode, promptEntityRefs);
 
     const deletedRefSet = new Set(Array.isArray(tech.deleted_ref_urls) ? tech.deleted_ref_urls : []);
+    if (usingStoredVideoRefs) {
+        const matched = omitMainEnvironmentsCoveredByDerivatives(collectMatchedEntitiesFromPrompt({
+            promptText: effectivePromptText,
+            entityPool,
+            includeAssociatedEntities: false,
+            preferredEpisodeId,
+        }));
+        activeRefs = activeRefs.map((url) => {
+            const next = replaceSupersededEnvironmentRefUrl(url, entityPool, matched);
+            if (next !== url && deletedRefSet.has(next)) return url;
+            return next;
+        });
+    }
     activeRefs = activeRefs.filter((url) => !deletedRefSet.has(url));
 
     // Manual list is the only source of truth. Do not re-attach prompt entity

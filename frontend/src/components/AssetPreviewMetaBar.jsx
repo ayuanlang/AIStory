@@ -56,6 +56,16 @@ const deriveAspectRatioFromSize = (width, height) => {
     return `${Math.round(w / g)}:${Math.round(h / g)}`;
 };
 
+export const formatGeneratedAt = (raw) => {
+    const text = String(raw || '').trim();
+    if (!text || text.toLowerCase() === 'null' || text.toLowerCase() === 'undefined') return '';
+    const parsed = Date.parse(text);
+    if (!Number.isFinite(parsed)) return text;
+    const date = new Date(parsed);
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+};
+
 const formatAssetFileSize = (meta = {}) => {
     const display = String(meta.file_size_display || meta.size_display || '').trim();
     if (display) return display;
@@ -98,6 +108,12 @@ export const buildAssetMetaSummary = (asset) => {
             : String(durationRaw).trim();
     }
     const format = pickMetaValue(lookup, ['format']);
+    const generatedAt = formatGeneratedAt(pickMetaValue(lookup, [
+        'generated_at',
+        'created_at',
+        'finished_at',
+        'media_bound_at',
+    ]));
     return {
         resolution,
         aspectRatio,
@@ -107,6 +123,7 @@ export const buildAssetMetaSummary = (asset) => {
         providerCode: provider,
         duration,
         format,
+        generatedAt,
     };
 };
 
@@ -127,6 +144,7 @@ export default function AssetPreviewMetaBar({
         { label: t('提供商', 'Provider'), value: summary.provider },
         ...(category === 'video' ? [{ label: t('时长', 'Duration'), value: summary.duration }] : []),
         ...(summary.format ? [{ label: t('格式', 'Format'), value: summary.format }] : []),
+        { label: t('生成时间', 'Generated'), value: summary.generatedAt },
     ].filter((item) => String(item.value || '').trim());
 
     const fallbackHint = emptyHint || t('暂无分辨率/模型等元数据', 'No resolution/model metadata yet');

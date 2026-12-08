@@ -124,6 +124,90 @@ def test_single_entity_rerun_does_not_treat_the_others_as_missing():
     assert gap["missing_names"] == []
 
 
+def test_cut_off_quad_name_is_not_a_finished_item():
+    from app.services.script_analysis_flow.derived_env_ingest import (
+        quad_cells_prompt_ready,
+        quad_response_cut_off,
+    )
+
+    cells = (
+        "【四向拼图】\n"
+        "[0度格-左上·北]\n上：[@吊顶]（C-001）。\n"
+        "[90度格-右上·东]\n上：[@吊顶]（C-001）。\n"
+        "[180度格-左下·南]\n上：[@吊顶]（C-001）。\n"
+        "[270度格-右下·西]\n"
+        "左侧面：[@哑光金属"
+    )
+    text = '{"environments": [{"name": "总裁办", "generation_prompt_cn": "' + cells
+    salvaged = {"environments": [{"name": "总裁办", "generation_prompt_cn": cells}]}
+    found, _closed, document_closed = collect_complete_asset_design_items(
+        text,
+        "asset_design_environment_quad",
+        salvaged,
+    )
+    assert quad_response_cut_off(text) is True
+    assert quad_cells_prompt_ready(cells) is False
+    assert document_closed is False
+    assert found["environments"] == []
+
+
+def test_closed_quad_json_with_a_cut_name_is_not_stored():
+    import json
+
+    from app.services.script_analysis_flow.derived_env_ingest import quad_response_cut_off
+
+    cells = (
+        "【四向拼图】\n"
+        "[0度格-左上·北]\n上：[@吊顶]（C-001）。\n"
+        "[90度格-右上·东]\n上：[@吊顶]（C-001）。\n"
+        "[180度格-左下·南]\n上：[@吊顶]（C-001）。\n"
+        "[270度格-右下·西]\n"
+        "左侧面：[@哑光金属"
+    )
+    text = json.dumps(
+        {"environments": [{"name": "总裁办", "generation_prompt_cn": cells}]},
+        ensure_ascii=False,
+    )
+    found, _closed, document_closed = collect_complete_asset_design_items(
+        text,
+        "asset_design_environment_quad",
+        {"environments": [{"name": "总裁办", "generation_prompt_cn": cells}]},
+    )
+    assert quad_response_cut_off(text) is False
+    assert document_closed is True
+    assert found["environments"] == []
+
+
+def test_finished_quad_cells_stay_ready():
+    import json
+
+    from app.services.script_analysis_flow.derived_env_ingest import (
+        quad_cells_prompt_ready,
+        quad_response_cut_off,
+    )
+
+    cells = (
+        "【四向拼图】\n"
+        "[0度格-左上·北]\n上：[@吊顶]（C-001）。\n"
+        "[90度格-右上·东]\n上：[@吊顶]（C-001）。\n"
+        "[180度格-左下·南]\n上：[@吊顶]（C-001）。\n"
+        "[270度格-右下·西]\n"
+        "左侧面：[@哑光金属墙]（W-002）。"
+    )
+    text = json.dumps(
+        {"environments": [{"name": "总裁办", "generation_prompt_cn": cells}]},
+        ensure_ascii=False,
+    )
+    found, _closed, document_closed = collect_complete_asset_design_items(
+        text,
+        "asset_design_environment_quad",
+    )
+    assert quad_response_cut_off(text) is False
+    assert quad_cells_prompt_ready(cells) is True
+    assert document_closed is True
+    assert [row["name"] for row in found["environments"]] == ["总裁办"]
+
+
 def test_earlier_closed_fence_does_not_save_a_cut_off_reply():
     text = """```json
 {"environments": [], "posters": []}

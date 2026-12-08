@@ -1,4 +1,5 @@
 ﻿import FunctionApiSelector from '../../../components/FunctionApiSelector';
+import { formatGeneratedAt } from '../../../components/AssetPreviewMetaBar';
 import { useFunctionApis } from '../../../components/useFunctionApis';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -249,8 +250,13 @@ export const AssetHoverMetaOverlay = ({ asset, t, entities = [], position = 'top
     const resolution = String(meta.resolution || meta.dimensions || '').trim();
     const size = String(meta.size || meta.file_size || '').trim();
     const duration = String(meta.duration || '').trim();
-    const createdAt = String(asset.created_at || meta.created_at || '').trim();
-    const createdLabel = createdAt ? new Date(createdAt).toLocaleString() : '';
+    const createdLabel = formatGeneratedAt(
+        asset.created_at
+        || meta.generated_at
+        || meta.created_at
+        || meta.finished_at
+        || meta.media_bound_at
+    );
     const typeLabel = assetType === 'video'
         ? t('视频', 'Video')
         : assetType === 'audio'
@@ -275,7 +281,7 @@ export const AssetHoverMetaOverlay = ({ asset, t, entities = [], position = 'top
         ...(resolution ? [{ label: t('分辨率', 'Resolution'), value: resolution }] : []),
         ...(size ? [{ label: t('大小', 'Size'), value: size }] : []),
         ...(assetType === 'video' && duration ? [{ label: t('时长', 'Duration'), value: String(duration).endsWith('.0') ? `${parseInt(duration, 10)}s` : `${duration}s` }] : []),
-        ...(createdLabel ? [{ label: t('创建时间', 'Created'), value: createdLabel }] : []),
+        ...(createdLabel ? [{ label: t('生成时间', 'Generated'), value: createdLabel }] : []),
     ];
 
     const popoverPositionClass = position === 'bottom' 

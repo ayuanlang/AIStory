@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.core.entity_token import strip_bilingual_name_aliases
 from app.models.all_models import Entity, Episode, ScriptProgressPipelineNode
+from app.services.script_analysis_flow.layout_style_control import plate_reuse_key
+from app.services.script_analysis_flow.layout_view_reference import (
+    is_orthogonal_yaw,
+    reference_orthogonals,
+)
 from app.services.soft_delete import _active_entity_clause, _active_episode_clause
 
 logger = logging.getLogger("api_logger")
@@ -98,7 +103,7 @@ _MATERIAL_LEGEND = (
     "格子写了单扇，拼接、模块、分块仍是这一扇上的纹，中间不画对缝。"
     "格子写了两端不到画面边缘，多门和百叶不铺满该壁。"
     "窄面格不画台面上的图。窄面格的桌只画左右窄、往后长的那一面，不画成左右宽的正对桌面。"
-    "玻璃外画这一格已经点名的远景。洞外=室外且这一格没有远景名，写室外。"
+    "玻璃外画这一格已经点名的远景。没有远景名时，这一口已有外界就写这一句，没有才写室外。"
     "四格各占四分之一。不把左上格放大成整张图。"
 )
 _DEPTH_CLAUSE_RE = re.compile(r"(?:纵深色层|前景=|中部=|背景=)[^｜\n]*")
@@ -277,6 +282,13 @@ DERIVED_MAIN_PROMPT = (
     "范围是整体崩碎：点名的那些具一起碎或塌，没点名的保持原样。"
     "不要把一个洞画成整间崩塌，也不要把整体崩碎画成只裂一条缝。原文破损句只用来对准这一处的样子。"
     "未写入状态Delta的实体保持参考图原样。不要拆成单格，不要另造房间。"
+)
+CAMERA_RAISE_PROMPT = (
+    "所属主环境={main}。同角切割父={parent}。"
+    "触发=抬镜。镜头沿这一度的望向往前移，靠近桌的这条长边，直到长边外沿以外的地面露出。"
+    "眼高与同角切割父相同。这一格已经点名的具留在画内。本拍可见主体仍在画内，不补人。"
+    "桌与地面不改。这一格里已经出现的其余面保持参考图原样。"
+    "不要另造房间。"
 )
 FIRST_CUT_NEGATIVE = (
     "people, person, human, dutch angle, tilted horizon, looking into a room corner, "
@@ -564,6 +576,9 @@ _DEGREE_SLOT_STOP = re.compile(
 _SKY_SLOT_PATTERN = re.compile(
     r"(?:空中|屋顶|天花)\s*[=：]\s*([^｜\|\r\n]+)",
 )
+_CENTER_SLOT_PATTERN = re.compile(
+    r"(?:^|[｜|\s])中心\s*=\s*([^｜\|\r\n]+)",
+)
 _ANGLE_CONTRACT_KEYS = {
     "扇型", "开闭", "开向", "门轴", "把手", "通行扇", "材质", "可见面",
     "所属楼层", "左扇开闭", "右扇开闭", "门轴世界", "左扇", "右扇",
@@ -706,6 +721,11 @@ def parse_main_environment_angle_subjects(text: str) -> Dict[str, Dict[str, str]
             sky = _subjects_from_angle_value(sky_match.group(1))
             if sky:
                 slots["空中"] = sky
+        center_match = _CENTER_SLOT_PATTERN.search(body)
+        if center_match:
+            center = _subjects_from_angle_value(center_match.group(1))
+            if center:
+                slots["中心"] = center
         if slots:
             result[name] = slots
     return result
@@ -782,6 +802,7 @@ def derived_frame_anchors_from_main(
         "frame_left": sectors.get(str((resolved + 270) % 360), ""),
         "frame_right": sectors.get(str((resolved + 90) % 360), ""),
         "offscreen": sectors.get(str((resolved + 180) % 360), ""),
+        "center": sectors.get("中心", ""),
     }
 
 
@@ -805,7 +826,6 @@ def format_offscreen_anchor(value: Any, forbidden: Optional[Set[str]] = None) ->
 
 
 _FRONT_FEATURE_SPLIT = re.compile(r"[,，、+/＋]|以及|和|与")
-_MAX_FRONT_FEATURES = 3
 
 
 def _brief_feature_names(
@@ -835,59 +855,6 @@ def _brief_feature_names(
     return features
 
 
-def _front_brief_features(value: Any, forbidden: Optional[Set[str]] = None) -> List[str]:
-    """Up to three short subject features on the facing side. No sides, no offscreen."""
-    return _brief_feature_names(value, forbidden, limit=_MAX_FRONT_FEATURES)
-
-
-_FACE_SLOTS = (
-    ("background", "正面"),
-    ("frame_left", "左侧面"),
-    ("frame_right", "右侧面"),
-    ("offscreen", "机位后不可见"),
-)
-
-
-def _face_positions(
-    *,
-    background: str = "",
-    frame_left: str = "",
-    frame_right: str = "",
-    offscreen: str = "",
-    forbidden: Optional[Set[str]] = None,
-) -> Dict[str, str]:
-    """Map a frame-slot subject name to 正面 / 左侧面 / 右侧面 / 机位后不可见."""
-    slots = {
-        "background": background,
-        "frame_left": frame_left,
-        "frame_right": frame_right,
-        "offscreen": offscreen,
-    }
-    located: Dict[str, str] = {}
-    for key, label in _FACE_SLOTS:
-        whole = _strip_offscreen_mark(slots[key])
-        names = _brief_feature_names(slots[key], forbidden)
-        if (
-            whole
-            and whole not in names
-            and "=" not in whole
-            and whole.lower() not in _EMPTY_FIELD_MARKERS
-            and _is_env_fixture_name(whole, forbidden)
-        ):
-            located.setdefault(whole, label)
-        for name in names:
-            located.setdefault(name, label)
-    return located
-
-
-def _feature_with_position(name: str, positions: Dict[str, str]) -> str:
-    label = positions.get(name) or ""
-    if not label:
-        return name
-    return f"{name}（{label}）"
-
-
-_VISIBLE_FACE_LABELS = {"正面", "左侧面", "右侧面"}
 _HIDDEN_FACE_LABEL = "机位后不可见"
 _FACE_LABEL_PATTERN = re.compile(
     r"^(.+?)（(正面|左侧面|右侧面|机位后不可见)）$"
@@ -921,30 +888,16 @@ def _offscreen_subject_names(
     return names
 
 
-def _feature_is_hidden(
-    name: str,
-    positions: Dict[str, str],
-    offscreen_names: Sequence[str],
-) -> bool:
-    """画外、机位后不是可见面。已落在正面或左右侧面的名字留下。"""
-    label = positions.get(name) or ""
-    if label in _VISIBLE_FACE_LABELS:
-        return False
-    if label == _HIDDEN_FACE_LABEL:
-        return True
-    return any(_names_match_subject(name, other) for other in offscreen_names)
-
-
 def drop_invisible_anchor_features(text: str, *, offscreen: str = "") -> str:
-    """简要特征只留可见面。画外和标成机位后不可见的主体整条删掉。"""
+    """描点只留名称。镜后主体整条删掉，正面、左侧面、右侧面这类特征也删掉。"""
     raw = _clean(text)
     if not raw:
         return ""
-    prefix = "简要特征=" if raw.startswith("简要特征=") else ""
-    body = raw[len(prefix):] if prefix else raw
+    if raw.startswith("简要特征="):
+        raw = raw[len("简要特征="):]
     hidden = _offscreen_subject_names(offscreen)
     kept: List[str] = []
-    for part in re.split(r"[,，、]", body):
+    for part in re.split(r"[,，、]", raw):
         piece = _clean(part)
         if not piece:
             continue
@@ -955,11 +908,11 @@ def drop_invisible_anchor_features(text: str, *, offscreen: str = "") -> str:
             continue
         if any(_names_match_subject(name, other) for other in hidden):
             continue
-        kept.append(piece)
+        if name and name not in kept:
+            kept.append(name)
     if not kept:
         return ""
-    joined = "，".join(kept)
-    return f"{prefix}{joined}" if prefix else joined
+    return "，".join(kept)
 
 
 _BEAT_BLOCK_PATTERN = re.compile(
@@ -1075,6 +1028,10 @@ def collect_chosen_reference_subjects(text: str) -> Dict[str, List[str]]:
     return chosen
 
 
+def _matches_any_subject(name: str, others: Sequence[str]) -> bool:
+    return any(_names_match_subject(name, other) for other in others)
+
+
 def format_derived_anchor_description(
     *,
     background: str = "",
@@ -1087,36 +1044,47 @@ def format_derived_anchor_description(
     hang_anchor: str = "",
     hang_visible: bool = False,
     chosen_references: Optional[Sequence[str]] = None,
+    center: str = "",
 ) -> str:
-    """特征锚点：只写本角看得见的面。画外、机位后不写入。没有选用主体时才退回正面。"""
-    del references, world_anchor, hang_anchor, hang_visible
-    features: List[str] = []
-    seen: Set[str] = set()
+    """只列环境整体说明、望向壁名称和中部实体名称。不写镜后主体，不写左右侧壁，不写特征。"""
+    del references, hang_anchor, hang_visible
+    offscreen_names = _offscreen_subject_names(offscreen, forbidden)
+    side_names = (
+        _offscreen_subject_names(frame_left, forbidden)
+        + _offscreen_subject_names(frame_right, forbidden)
+    )
+    facing = [
+        name
+        for name in _brief_feature_names(background, forbidden)
+        if not _matches_any_subject(name, offscreen_names)
+    ]
+    center_names = [
+        name
+        for name in _brief_feature_names(center, forbidden)
+        if not _matches_any_subject(name, offscreen_names)
+        and not _matches_any_subject(name, side_names)
+    ]
     for raw in chosen_references or ():
         for name in _reference_subject_names(raw, forbidden):
-            if name not in seen:
-                seen.add(name)
-                features.append(name)
-    if not features:
-        features = _front_brief_features(background, forbidden)
-    if not features:
-        return ""
-    positions = _face_positions(
-        background=background,
-        frame_left=frame_left,
-        frame_right=frame_right,
-        offscreen=offscreen,
-        forbidden=forbidden,
-    )
-    offscreen_names = _offscreen_subject_names(offscreen, forbidden)
-    visible = [
-        name
-        for name in features
-        if not _feature_is_hidden(name, positions, offscreen_names)
-    ]
-    if not visible:
-        return ""
-    return "简要特征=" + "，".join(_feature_with_position(name, positions) for name in visible)
+            if _matches_any_subject(name, offscreen_names) or _matches_any_subject(name, side_names):
+                continue
+            if _matches_any_subject(name, facing) or _matches_any_subject(name, center_names):
+                continue
+            center_names.append(name)
+    overall = re.sub(r"^整体环境锚点\s*[=：]\s*", "", _clean(world_anchor)).strip()
+    if overall.lower() in _EMPTY_FIELD_MARKERS:
+        overall = ""
+    parts: List[str] = []
+    seen: Set[str] = set()
+    if overall:
+        parts.append(overall)
+        seen.add(overall)
+    for name in facing + center_names:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        parts.append(name)
+    return "，".join(parts)
 
 
 def _parse_field_line(raw: str) -> Dict[str, str]:
@@ -1163,15 +1131,16 @@ def _strip_usage_comma_tail(name: str) -> str:
 
 def _normalize_angle(value: Any, name: str = "") -> int:
     text = _clean(value)
+    named = _angle_from_name(name)
     if text.isdigit():
-        angle = int(text)
+        angle = int(text) % 360
         if angle in GRID_BY_ANGLE:
             return angle
-    named = _angle_from_name(name)
-    if named in GRID_BY_ANGLE:
-        return int(named)
+        if named is not None and int(named) % 360 in GRID_BY_ANGLE:
+            return int(named) % 360
+        return angle
     if named is not None:
-        return int(named)
+        return int(named) % 360
     return 0
 
 
@@ -1360,7 +1329,18 @@ def _expand_special_note(kind: str, note: str) -> str:
     return text
 
 
+def _is_camera_raise(item: Dict[str, Any]) -> bool:
+    trigger = _clean(item.get("trigger") or item.get("触发"))
+    if trigger == "抬镜":
+        return True
+    name = _clean(item.get("name"))
+    main = _clean(item.get("main") or item.get("所属主环境")) or _main_from_name(name)
+    return _state_suffix(name, main) == "抬镜"
+
+
 def _is_state_row(item: Dict[str, Any]) -> bool:
+    if _is_camera_raise(item):
+        return False
     if _is_special_row(item):
         return False
     kind = _clean(item.get("kind") or item.get("类型")).lower()
@@ -1428,7 +1408,9 @@ def parse_derived_env_extract_items(text: str) -> List[Dict[str, Any]]:
                     "offscreen": _strip_offscreen_mark(
                         fields.get("画外") or fields.get("offscreen")
                     ),
+                    "center": fields.get("中心") or fields.get("中部") or fields.get("center"),
                     "references": fields.get("参照物") or fields.get("references"),
+                    "reference_views": fields.get("参考正角") or fields.get("reference_views"),
                 },
             )
 
@@ -1467,11 +1449,14 @@ def parse_derived_env_extract_items(text: str) -> List[Dict[str, Any]]:
                 row["frame_right"] = copied["frame_right"]
             if copied.get("offscreen"):
                 row["offscreen"] = copied["offscreen"]
+            if copied.get("center"):
+                row["center"] = copied["center"]
             row["references"] = ""
         row["background"] = _anchor_slot(row.get("background"), forbidden)
         row["frame_left"] = _anchor_slot(row.get("frame_left"), forbidden)
         row["frame_right"] = _anchor_slot(row.get("frame_right"), forbidden)
         row["offscreen"] = _strip_offscreen_mark(_anchor_slot(row.get("offscreen"), forbidden))
+        row["center"] = _anchor_slot(row.get("center"), forbidden)
         if "references" in row:
             row["references"] = ""
 
@@ -1496,6 +1481,8 @@ def build_derived_environment_item(
     name = canonicalize_derived_environment_name(raw_item.get("name"), {**raw_item, "main": main})
     main = main or _main_from_name(name)
     angle = _normalize_angle(item.get("angle") or item.get("view_angle_from_main"), name)
+    oblique = not is_orthogonal_yaw(angle)
+    view_ref = reference_orthogonals(angle)
     crop = resolve_grid_for_angle(angle, main_prompt or _clean(raw_item.get("main_prompt")))
     grid = crop["grid"]
     token = crop["token"]
@@ -1517,6 +1504,7 @@ def build_derived_environment_item(
     frame_left = _clean(item.get("frame_left") or item.get("画左"))
     frame_right = _clean(item.get("frame_right") or item.get("画右"))
     offscreen = _strip_offscreen_mark(item.get("offscreen") or item.get("画外"))
+    center = _clean(item.get("center") or item.get("中心") or item.get("中部"))
     forbidden = collect_subject_names_from_text(
         "｜".join(
             [
@@ -1525,6 +1513,7 @@ def build_derived_environment_item(
                 frame_right,
                 offscreen,
                 str(item.get("references") or item.get("参照物") or ""),
+                center,
                 str(item.get("name") or ""),
             ]
         )
@@ -1533,6 +1522,7 @@ def build_derived_environment_item(
     frame_left = _anchor_slot(frame_left, forbidden)
     frame_right = _anchor_slot(frame_right, forbidden)
     offscreen = _strip_offscreen_mark(_anchor_slot(offscreen, forbidden))
+    center = _anchor_slot(center, forbidden)
     references = _split_named_objects(
         item.get("references") or item.get("参照物"),
         forbidden=forbidden,
@@ -1561,6 +1551,7 @@ def build_derived_environment_item(
         hang_anchor=hang_anchor,
         hang_visible=hang_visible,
         chosen_references=chosen_references,
+        center=center,
     )
     camera = format_camera_switch_line(
         angle=angle,
@@ -1569,7 +1560,25 @@ def build_derived_environment_item(
     )
     derived_main_name = ""
     source_main_name = ""
-    if is_state:
+    camera_raise = _is_camera_raise(resolved)
+    if camera_raise:
+        is_state = False
+        parent = _clean(raw_item.get("parent") or raw_item.get("同角切割父"))
+        if not parent or parent.lower() in _EMPTY_FIELD_MARKERS:
+            parent = f"{int(angle)}度{main}"
+        prompt = CAMERA_RAISE_PROMPT.format(main=main, parent=parent)
+        logic = (
+            f"spatial_axis={spatial_axis}；lens_profile={lens}；axis_crossing={axis_crossing}。"
+            f"所属主环境={main}。触发=抬镜。同角切割父={parent}。"
+            "镜头沿望向往前移。本拍可见主体仍在画内。桌与地面不改。"
+        )
+        deps = [f"ENV:[{parent}]"]
+        reference_main = main
+        negative = FIRST_CUT_NEGATIVE
+        atmosphere = f"Raised camera from {parent}"
+        visual_params = f"{lens}/Derived/CameraRaise/{angle}"
+        suffix = "抬镜"
+    elif is_state:
         suffix = _state_suffix(name, main) or "状态"
         derived_main_name = f"{main}_{suffix}"
         source_main_name = main
@@ -1610,6 +1619,21 @@ def build_derived_environment_item(
         negative = FIRST_CUT_NEGATIVE
         atmosphere = f"Special {special_kind or 'plate'} from {grid}"
         visual_params = f"{lens}/Derived/Special/{special_kind or angle}"
+    elif oblique:
+        labels = "、".join(view_ref["labels"])
+        prompt = (
+            f"所属主环境={main}。机位={angle}度。结构=这一机位粘土。"
+            f"参考正角={labels}。材质和笔触只取这些正角的风格图。不截取单一宫格。"
+        )
+        logic = (
+            f"spatial_axis={spatial_axis}；lens_profile={lens}；axis_crossing={axis_crossing}。"
+            f"所属主环境={main}。angle_key={main}|{angle}。类型=斜角机位。"
+            f"结构=这一机位粘土。参考正角={labels}。{camera}触发={trigger}。"
+        )
+        deps = [f"ENV:[{main}]"]
+        negative = FIRST_CUT_NEGATIVE
+        atmosphere = f"Oblique plate {angle} from {labels}"
+        visual_params = f"{lens}/Derived/Oblique/{angle}"
     else:
         prompt = PENDING_DERIVED_PROMPT
         logic = (
@@ -1623,6 +1647,7 @@ def build_derived_environment_item(
     gen_hint = _clean(item.get("gen_prompt") or item.get("生成提示"))
     if (
         (not is_state)
+        and not camera_raise
         and prompt
         and prompt != PENDING_DERIVED_PROMPT
         and gen_hint
@@ -1659,7 +1684,22 @@ def build_derived_environment_item(
             "grid_cell": grid,
             "grid_token": token,
             "quad_degree_line": quad_line,
-            "derived_kind": "special" if special_note and not is_state else "first_cut",
+            "derived_kind": (
+                "camera_raise"
+                if camera_raise
+                else "special"
+                if special_note and not is_state
+                else "oblique"
+                if oblique and not is_state
+                else "first_cut"
+            ),
+            "reference_views": "、".join(view_ref["labels"]) if oblique and not is_state else "",
+            "reference_mode": view_ref["mode"] if oblique and not is_state else "crop",
+            "plate_reuse_key": plate_reuse_key(
+                reference_main or main,
+                "抬镜" if camera_raise else (suffix if is_state else "无"),
+                angle,
+            ),
             "special_kind": special_kind,
             "special_note": special_note,
             "negative_prompt_en": negative,
@@ -2539,7 +2579,96 @@ def missing_quad_cell_markers(prompt: str) -> List[str]:
 
 def quad_cells_prompt_ready(prompt: str) -> bool:
     """True when the skill output is the four canvas cells, with or without the opening."""
-    return not missing_quad_cell_markers(prompt)
+    text = str(prompt or "")
+    if quad_prompt_cut_off(text):
+        return False
+    return not missing_quad_cell_markers(text)
+
+
+_UNCLOSED_SUBJECT_REF_RE = re.compile(r"\[@[^\]]*$")
+
+
+def quad_prompt_cut_off(prompt: str) -> bool:
+    """The four-grid text stopped inside a subject name, before the closing bracket."""
+    return bool(_UNCLOSED_SUBJECT_REF_RE.search(str(prompt or "").rstrip()))
+
+
+def _quad_response_body(text: str) -> str:
+    """Fence body when the model wrapped the JSON, including a fence that never closed."""
+    source = re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=re.IGNORECASE).strip()
+    if "```" not in source:
+        return source
+    positions: List[int] = []
+    cursor = 0
+    while True:
+        found = source.find("```", cursor)
+        if found < 0:
+            break
+        positions.append(found)
+        cursor = found + 3
+    if not positions:
+        return source
+    if len(positions) % 2 == 0:
+        body = source[positions[-2] + 3 : positions[-1]]
+    else:
+        body = source[positions[-1] + 3 :]
+    return re.sub(r"^\s*json\b", "", body, count=1, flags=re.IGNORECASE).strip()
+
+
+def _json_envelope_unclosed(text: str) -> bool:
+    """True when a JSON object was started and a string or brace is still open."""
+    source = str(text or "")
+    start = source.find("{")
+    if start < 0:
+        return False
+    depth = 0
+    in_str = False
+    escape = False
+    for ch in source[start:]:
+        if in_str:
+            if escape:
+                escape = False
+                continue
+            if ch == "\\":
+                escape = True
+                continue
+            if ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+    return in_str or depth != 0
+
+
+def quad_response_cut_off(text: str) -> bool:
+    """True when this four-grid answer stopped before its envelope closed.
+
+    Appending the next tokens can finish it. A closed JSON object whose prompt
+    was already cut inside a name is not this case: nothing appended after the
+    final brace repairs that name.
+    """
+    body = _quad_response_body(text).rstrip()
+    if not body:
+        return False
+    started = (
+        "【四向拼图】" in body
+        or '"environments"' in body
+        or "[0度格-左上" in body
+    )
+    if not started:
+        return False
+    if _json_envelope_unclosed(body):
+        return True
+    # A finished JSON object ends on } or ]. A name cut inside that object is
+    # repaired by rejecting the item, not by writing more after the brace.
+    if body.endswith("}") or body.endswith("]"):
+        return False
+    return quad_prompt_cut_off(body)
 
 
 def missing_main_environment_quad_markers(prompt: str) -> List[str]:
@@ -2632,12 +2761,20 @@ def environment_opening_to_keep(
     """Keep one world-lock opening for the next four-grid run and for Description.
 
     A stored Chinese prompt that only still has 定位 and 主体外形 must not replace
-    the design draft. The opening does not go back into the Chinese prompt.
+    the design draft. A new prompt that itself is a full opening replaces the
+    opening saved from the previous draft.
     """
-    for candidate in (named_opening, saved_opening, existing_prompt):
-        full = _full_opening_body(candidate)
-        if full:
-            return full
+    named_full = _full_opening_body(named_opening)
+    if named_full:
+        return named_full
+    prompt_full = _full_opening_body(existing_prompt)
+    saved_full = _full_opening_body(saved_opening)
+    if prompt_full and prompt_full != saved_full:
+        return prompt_full
+    if saved_full:
+        return saved_full
+    if prompt_full:
+        return prompt_full
     for candidate in (named_opening, existing_prompt, saved_opening):
         if _looks_like_environment_opening(candidate):
             return _opening_body(candidate)
@@ -2994,10 +3131,18 @@ def apply_main_environment_quad_prompts(
             str(attrs.get(MAIN_ENVIRONMENT_OPENING_ATTR) or ""),
             named_opening,
         )
+        previous_prompt = str(existing.generation_prompt_cn or "")
+        previous_opening = str(attrs.get(MAIN_ENVIRONMENT_OPENING_ATTR) or "")
         if opening:
             attrs[MAIN_ENVIRONMENT_OPENING_ATTR] = opening
-            existing.custom_attributes = attrs
             existing.description = opening
+        if stored != previous_prompt or str(attrs.get(MAIN_ENVIRONMENT_OPENING_ATTR) or "") != previous_opening:
+            from app.services.script_analysis_flow.layout_style_control import drop_layout_pictures
+
+            drop_layout_pictures(attrs, opening=opening or previous_opening)
+            if opening:
+                attrs[MAIN_ENVIRONMENT_OPENING_ATTR] = opening
+        existing.custom_attributes = attrs
         existing.generation_prompt_cn = stored
         claimed.add(id(existing))
         updated.append(str(getattr(existing, "name", "") or "").strip() or name)
@@ -3079,6 +3224,13 @@ def _upsert_environment_entity(
         existing.visual_dependencies = deps or existing.visual_dependencies
         existing.dependency_strategy = strategy or existing.dependency_strategy
         existing_attrs.update(attrs)
+        if prompt and prompt != existing_prompt:
+            from app.services.script_analysis_flow.layout_style_control import drop_layout_pictures
+
+            drop_layout_pictures(
+                existing_attrs,
+                opening=str(existing_attrs.get("main_environment_opening") or ""),
+            )
         existing.custom_attributes = drop_promo_source_images_from_derived_env_attrs(existing_attrs)
     return "updated" if can_overwrite else "kept", int(existing.id)
 

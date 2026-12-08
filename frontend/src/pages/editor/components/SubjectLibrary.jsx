@@ -57,6 +57,11 @@ import {
     applyQuadProportionLocks,
     applyWhiteModelQuadReference,
     whiteModelReferenceUrl,
+    whiteModelLineUrl,
+    whiteModelPaintUrl,
+    layoutPlateUrl,
+    owningLayoutEntity,
+    withFreshLayoutPictures,
     consistencyWhiteModel,
     whiteModelFromConsistencyResult,
     withWhiteModelEditInstruction,
@@ -89,6 +94,8 @@ import {
     createEntity,
     updateEntity,
     generateEnvironmentLayout,
+    ensureEnvironmentLayoutLine,
+    adjustEnvironmentCamera,
     deleteEntity,
     deleteAllEntities,
     generateImage,
@@ -616,7 +623,9 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
     const [imageModalTab, setImageModalTab] = useState('library'); // library, upload, generate
     const [generating, setGenerating] = useState(false);
     const [layoutBusyId, setLayoutBusyId] = useState('');
+    const [cameraAdjustBusy, setCameraAdjustBusy] = useState(false);
     const layoutRunRef = useRef(null);
+    const freshLayoutRef = useRef({});
     const [environmentConsistency, setEnvironmentConsistency] = useState({ entityId: '', running: false, text: '', tone: '' });
     const [consistencyNotes, setConsistencyNotes] = useState({});
     const [uploadState, setUploadState] = useState('idle'); // idle, uploading, analyzing, completed
@@ -3681,7 +3690,7 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                 if (nextItem.type === 'environment' && (nextItem.name === '封面海报' || nextItem.name_en === 'Cover Poster')) {
                     return { ...nextItem, type: 'poster' };
                 }
-                return nextItem;
+                return withFreshLayoutPictures(nextItem, freshLayoutRef.current);
             }) : [];
             setAllEntities(processedData);
             return processedData;
@@ -3768,7 +3777,7 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                 .map((entry) => {
                     const stableEntityId = String(entry?.id || '').trim();
                     if (String(entry?.image_url || '').trim()) {
-                        return entry;
+                        return withFreshLayoutPictures(entry, freshLayoutRef.current);
                     }
                     const recentImage = recentlyCompletedSubjectImageUrlsRef.current?.[stableEntityId] || null;
                     const recentImageUrl = String(recentImage?.imageUrl || '').trim();
@@ -3780,13 +3789,13 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                         && (Date.now() - recentUpdatedAt) < RECENT_SUBJECT_IMAGE_URL_TTL_MS
                     );
                     if (recentStillValid) {
-                        return { ...entry, image_url: recentImageUrl };
+                        return withFreshLayoutPictures({ ...entry, image_url: recentImageUrl }, freshLayoutRef.current);
                     }
                     const prevImageUrl = String(prevById.get(stableEntityId)?.image_url || '').trim();
                     if (prevImageUrl) {
-                        return { ...entry, image_url: prevImageUrl };
+                        return withFreshLayoutPictures({ ...entry, image_url: prevImageUrl }, freshLayoutRef.current);
                     }
-                    return entry;
+                    return withFreshLayoutPictures(entry, freshLayoutRef.current);
                 });
         });
     }, [scopedEntities, subTab]);
@@ -7045,7 +7054,8 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                     ? { aspect_ratio: '16:9' }
                     : {}),
                 negative_prompt: entityNegativePrompt,
-                ...(extraProviderOptions || {})
+                ...(extraProviderOptions || {}),
+                ...(imageEditOnly ? { image_edit_only: true } : {}),
             });
 
             const jobId = String(submitResult?.job_id || '').trim();
@@ -8021,6 +8031,7 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                 aspect_ratio: '16:9',
                 negative_prompt: negativePrompt,
                 ...(nextSize ? { image_size: nextSize } : {}),
+                ...(instruction ? { image_edit_only: true } : {}),
                 ...(options?.shouldCancel ? { shouldCancel: options.shouldCancel, parallel_limit_poll_ms: 60_000 } : {}),
                 ...(options?.onJobCreated ? { on_job_created: options.onJobCreated } : {}),
             });
@@ -8332,16 +8343,80 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
         }
     };
 
+    const rememberLayoutLine = (entity, lineUrl) => {
+        const stableId = String(entity?.id || '').trim();
+        const url = String(lineUrl || '').trim();
+        if (!stableId || !url) return;
+        const patch = (current) => {
+            if (String(current?.id || '') !== stableId) return current;
+            const attrs = current?.custom_attributes && typeof current.custom_attributes === 'object'
+                ? current.custom_attributes
+                : {};
+            return { ...current, custom_attributes: { ...attrs, layout_line_url: url } };
+        };
+        setEntities((prev) => (Array.isArray(prev) ? prev.map(patch) : prev));
+        setSelectedEntity(patch);
+        setViewingEntity(patch);
+    };
+
     const openWhiteModelPreview = (entity) => {
-        const url = whiteModelReferenceUrl(entity);
-        if (!url) return;
-        const full = getFullUrl(url);
+        const ready = whiteModelLineUrl(entity);
+        const fallback = whiteModelPaintUrl(entity);
+        if (!ready && !fallback) return;
         const label = String(entity?.name || entity?.name_en || '').trim();
         const title = label ? `${label} · ${t('白模', 'White model')}` : t('白模', 'White model');
         const escapeHtml = (value) => String(value || '').replace(/[&<>"']/g, (ch) => (
             { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
         ));
         const winName = `whiteModel_${String(entity?.id || 'preview').replace(/[^\w-]/g, '_')}`;
+        const popup = window.open('', winName, 'popup=yes,width=1320,height=820');
+        if (!popup) return;
+        const writeImage = (url) => {
+            const full = getFullUrl(url);
+            popup.document.open();
+            popup.document.write(
+                `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>`
+                + '<style>html,body{margin:0;height:100%;background:#111;color:#ddd;font:14px sans-serif}'
+                + 'body{display:flex;align-items:center;justify-content:center}'
+                + 'img{max-width:100%;max-height:100%;object-fit:contain}</style></head><body>'
+                + `<img src="${escapeHtml(full)}" alt="${escapeHtml(title)}"></body></html>`
+            );
+            popup.document.close();
+        };
+        if (ready) {
+            writeImage(ready);
+            popup.focus();
+            return;
+        }
+        popup.document.open();
+        popup.document.write(
+            `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>`
+            + '<style>html,body{margin:0;height:100%;background:#111;color:#ddd;font:14px sans-serif}'
+            + 'body{display:flex;align-items:center;justify-content:center}</style></head><body>'
+            + `${escapeHtml(t('正在打开生图参考', 'Opening the image reference'))}</body></html>`
+        );
+        popup.document.close();
+        popup.focus();
+        ensureEnvironmentLayoutLine(entity?.id).then((res) => {
+            const url = String(res?.image_url || '').trim() || fallback;
+            const lineUrl = String(res?.custom_attributes?.layout_line_url || '').trim();
+            if (lineUrl) rememberLayoutLine(entity, lineUrl);
+            if (url) writeImage(url);
+        }).catch(() => {
+            if (fallback) writeImage(fallback);
+        });
+    };
+
+    const openLayoutPlatePreview = (entity) => {
+        const url = layoutPlateUrl(entity);
+        if (!url) return;
+        const full = getFullUrl(url);
+        const label = String(entity?.name || entity?.name_en || '').trim();
+        const title = label ? `${label} · ${t('布局', 'Layout')}` : t('布局', 'Layout');
+        const escapeHtml = (value) => String(value || '').replace(/[&<>"']/g, (ch) => (
+            { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+        ));
+        const winName = `layoutPlate_${String(entity?.id || 'preview').replace(/[^\w-]/g, '_')}`;
         const popup = window.open('', winName, 'popup=yes,width=1320,height=820');
         if (!popup) return;
         popup.document.open();
@@ -8378,7 +8453,17 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
             const res = await generateEnvironmentLayout(target.id, { signal: controller.signal });
             if (controller.signal.aborted) return;
             const url = String(res?.custom_attributes?.layout_image_url || res?.image_url || '').trim();
+            const plateUrl = String(res?.custom_attributes?.layout_plate_url || '').trim();
+            const controlUrl = String(res?.custom_attributes?.layout_control_url || '').trim();
+            const lineUrl = String(res?.custom_attributes?.layout_line_url || '').trim();
             if (!url) throw new Error(t('布局没有返回图片', 'Layout returned no image'));
+            freshLayoutRef.current[stableId] = {
+                layout_image_url: url,
+                layout_plate_url: plateUrl,
+                layout_control_url: controlUrl,
+                layout_line_url: lineUrl,
+                previousUrl: whiteModelReferenceUrl(target),
+            };
             const returnedAttrs = res?.custom_attributes && typeof res.custom_attributes === 'object'
                 ? res.custom_attributes
                 : {};
@@ -8386,6 +8471,7 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                 custom_attributes: {
                     ...returnedAttrs,
                     layout_image_url: url,
+                    ...(plateUrl ? { layout_plate_url: plateUrl } : {}),
                 },
             };
             if (selectedEntity && String(selectedEntity.id) === stableId) {
@@ -8405,8 +8491,8 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
             );
             showSubjectNotification(
                 t(
-                    '白模已单独保存，当前资产图没有更换。勾选「以白模为参考图」后，四宫格的比例照白模，颜色按文字。',
-                    'The white model is saved on its own. The current asset image is unchanged. When “Use white model as reference” is checked, the four-grid uses it for the masses.'
+                    '白模已单独保存，当前资产图没有更换。勾选「以白模为参考图」后，四宫格照白模的方向、大小和位置，不照块体形状，颜色按文字。',
+                    'The white model is saved on its own. The current asset image is unchanged. When “Use white model as reference” is checked, the four-grid copies facing, size, and position, not the clay block shapes. Color follows the text.'
                 ),
                 'success'
             );
@@ -8419,6 +8505,83 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
             if (layoutRunRef.current?.id === stableId) layoutRunRef.current = null;
             clearLocalSubjectImageJobState(stableId);
             setLayoutBusyId('');
+        }
+    };
+
+    const handleAdjustEnvironmentCamera = async (entity, instruction) => {
+        const target = entity && entity.id != null ? entity : viewingEntity;
+        const ask = String(instruction || '').trim();
+        const stableId = String(target?.id || '');
+        const plate = String(target?.image_url || '').trim();
+        const derivedCamera = isEnvironmentEntity(target) && !isMainEnvironmentEntity(target);
+        if (!stableId || stableId === 'new' || cameraAdjustBusy) return;
+        if (!isEnvironmentEntity(target)) {
+            showSubjectNotification(t('调整相机只用于环境。', 'Camera adjustment is only for an environment.'), 'warning');
+            return;
+        }
+        if (!owningLayoutEntity(target, allEntities)) {
+            showSubjectNotification(
+                derivedCamera
+                    ? t('还没有布局板。先给所属主环境生成白模。', 'There is no layout plate yet. Generate the white model on the owning main environment first.')
+                    : t('还没有布局板。先生成白模。', 'There is no layout plate yet. Generate the white model first.'),
+                'warning'
+            );
+            return;
+        }
+        if (!ask) {
+            showSubjectNotification(t('写下要怎么改相机。', 'Write how the camera should move.'), 'warning');
+            return;
+        }
+        if (!plate) {
+            showSubjectNotification(
+                derivedCamera
+                    ? t('还没有衍生环境图，不能按风格重生。', 'There is no derived environment image yet, so the style cannot be kept.')
+                    : t('还没有净板，不能按风格重生。', 'There is no clean plate yet, so the style cannot be kept.'),
+                'warning'
+            );
+            return;
+        }
+        const entityName = target?.name || target?.name_en || stableId;
+        setCameraAdjustBusy(true);
+        onLog?.(t(`开始调整相机：${entityName}`, `Adjusting the camera: ${entityName}`), 'process');
+        try {
+            const res = await adjustEnvironmentCamera(target.id, ask);
+            const clayUrl = String(res?.image_url || res?.custom_attributes?.layout_adjust_url || '').trim();
+            if (!clayUrl) throw new Error(t('调整白模没有生成。', 'The adjusted white model was not rendered.'));
+            const returnedAttrs = res?.custom_attributes && typeof res.custom_attributes === 'object'
+                ? res.custom_attributes
+                : {};
+            const localPatch = {
+                custom_attributes: {
+                    ...parseEntityCustomAttributes(target),
+                    ...returnedAttrs,
+                    layout_adjust_url: clayUrl,
+                },
+            };
+            applyEntityLocalPatch(stableId, localPatch);
+            const paintPrompt = String(res?.paint_prompt || '').trim() || ask;
+            onLog?.(
+                derivedCamera
+                    ? t(`调整白模已生成，按衍生环境图重生：${entityName}`, `Adjusted white model is ready. Repainting from the derived environment image: ${entityName}`)
+                    : t(`调整白模已生成，按净板重生：${entityName}`, `Adjusted white model is ready. Repainting from the clean plate: ${entityName}`),
+                'process'
+            );
+            await handleGenerate(
+                { ...target, ...localPatch },
+                [
+                    { url: plate, type: 'image', weight: 0.85 },
+                    { url: clayUrl, type: 'image', weight: 0.7 },
+                ],
+                paintPrompt,
+                { aspect_ratio: '16:9', camera_adjust: true },
+                { preserveStoredPrompt: true, imageEditOnly: true }
+            );
+        } catch (err) {
+            const detail = err?.response?.data?.detail || err?.message || t('未知错误', 'Unknown error');
+            onLog?.(t(`调整相机失败：${entityName}：${detail}`, `Camera adjustment failed: ${entityName}: ${detail}`), 'error');
+            showSubjectNotification(String(detail), 'error');
+        } finally {
+            setCameraAdjustBusy(false);
         }
     };
 
@@ -10267,18 +10430,31 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                                             e.stopPropagation();
                                             openWhiteModelPreview(entity);
                                         }}
-                                        disabled={!whiteModelReferenceUrl(entity)}
+                                        disabled={!whiteModelPaintUrl(entity)}
                                         className="p-1.5 bg-black/50 hover:bg-black/80 rounded-full text-white backdrop-blur-md disabled:opacity-50 disabled:cursor-not-allowed"
-                                        title={whiteModelReferenceUrl(entity)
+                                        title={whiteModelPaintUrl(entity)
                                             ? t('查看白模', 'View white model')
                                             : t('还没有白模', 'No white model yet')}
                                     >
                                         <Eye size={16} />
                                     </button>
+                                    <button
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            openLayoutPlatePreview(entity);
+                                        }}
+                                        disabled={!layoutPlateUrl(entity)}
+                                        className="p-1.5 bg-black/50 hover:bg-black/80 rounded-full text-white backdrop-blur-md disabled:opacity-50 disabled:cursor-not-allowed"
+                                        title={layoutPlateUrl(entity)
+                                            ? t('查看布局', 'View layout')
+                                            : t('还没有布局板', 'No layout plate yet')}
+                                    >
+                                        <PanelsTopLeft size={16} />
+                                    </button>
                                     <label
                                         onClick={(e) => e.stopPropagation()}
                                         className="flex items-center gap-1 rounded-full bg-black/50 px-2 py-1 text-[10px] text-white backdrop-blur-md"
-                                        title={t('生成四宫格时，格子和各具比例照白模，颜色材质按文字', 'Four-grid proportions follow the white model; color and material follow the text')}
+                                        title={t('生成四宫格时，白模锁定朝向、大小和位置，不抄具体块体，颜色材质按文字', 'For the four-grid, the white model locks facing, size, and position. The clay block shapes are not copied. Color and material follow the text.')}
                                     >
                                         <input
                                             type="checkbox"
@@ -11839,7 +12015,7 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                                                     </div>
                                                 )}
                                                 <p className="text-[10px] text-white/50 mb-4">
-                                                    {t('局部修改会按指令改这张图。提质重生只提高分辨率，以当前原图为参考，不改变画面内容。', 'Local Modify follows the instruction. Enhance regenerates the current image at a higher resolution and keeps the picture unchanged.')}
+                                                    {t('局部修改会按指令改这张图。提质重生只提高分辨率，以当前原图为参考，不改变画面内容。环境和衍生环境都可以按布局板调整相机：模型写脚本，Blender 渲调整白模。主环境用已有净板约束风格，衍生环境用这一张衍生环境图约束风格，再重新生图。', 'Local Modify follows the instruction. Enhance regenerates the current image at a higher resolution and keeps the picture unchanged. An environment or a derived environment can move the camera from the layout plate: a model writes the script and Blender renders an adjusted white model. A main environment keeps style from its clean plate. A derived environment keeps style from its own picture, then the image is generated again.')}
                                                 </p>
                                                 {renderEnvironmentConsistencyControls(viewingEntity)}
                                             </div>
@@ -11851,11 +12027,36 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                                                     onChange={e => setAdvancedInstruction(e.target.value)}
                                                 />
                                             </div>
+                                            {isEnvironmentEntity(viewingEntity) && (
+                                                <div className="rounded-md border border-white/10 bg-white/5 p-3 space-y-2">
+                                                    <div className="text-xs font-medium text-white/80">{t('调整相机', 'Adjust camera')}</div>
+                                                    <div className="text-[10px] text-white/50 leading-relaxed">
+                                                        {owningLayoutEntity(viewingEntity, allEntities)
+                                                            ? (isMainEnvironmentEntity(viewingEntity)
+                                                                ? t('用上面的修改要求移动相机。布局板定这一间，已有净板只约束材质和笔触。', 'The instruction above moves the camera. The layout plate holds the room. The existing clean plate only constrains material and brushwork.')
+                                                                : t('用上面的修改要求移动相机。布局板来自所属主环境。这一张衍生环境图只约束风格，白模定墙、门和取景。', 'The instruction above moves the camera. The layout plate comes from the owning main environment. This derived picture only constrains style. The white model sets the walls, doors, and framing.'))
+                                                            : (isMainEnvironmentEntity(viewingEntity)
+                                                                ? t('还没有布局板。先到设计资产生成白模。', 'There is no layout plate yet. Generate the white model from Design Asset first.')
+                                                                : t('所属主环境还没有布局板。先到主环境生成白模。', 'The owning main environment has no layout plate yet. Generate its white model first.'))}
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        className="w-full bg-white/10 hover:bg-white/20 text-white border-none py-3 flex items-center justify-center gap-2 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                                                        disabled={!advancedInstruction.trim() || !owningLayoutEntity(viewingEntity, allEntities) || !String(viewingEntity?.image_url || '').trim() || cameraAdjustBusy || isAdvancedLocalModifying || generating || viewingEntityImageLocked}
+                                                        onClick={() => { void handleAdjustEnvironmentCamera(viewingEntity, advancedInstruction); }}
+                                                    >
+                                                        {cameraAdjustBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Box className="w-4 h-4" />}
+                                                        <span className="font-semibold text-sm">
+                                                            {cameraAdjustBusy ? t('调整相机中...', 'Adjusting camera...') : t('调整相机并重生', 'Adjust camera and repaint')}
+                                                        </span>
+                                                    </button>
+                                                </div>
+                                            )}
                                             <div className="flex items-center gap-2 mt-4 pb-4">
                                                 <button
                                                     type="button"
                                                     className="flex-1 bg-white/10 hover:bg-white/20 text-white border-none py-6 flex items-center justify-center gap-2 rounded-md"
-                                                    disabled={!advancedInstruction.trim() || !String(viewingEntity?.image_url || '').trim() || isAdvancedLocalModifying || generating}
+                                                    disabled={!advancedInstruction.trim() || !String(viewingEntity?.image_url || '').trim() || isAdvancedLocalModifying || generating || cameraAdjustBusy}
                                                     onClick={() => { void submitAdvancedLocalModify(viewingEntity, advancedInstruction); }}
                                                 >
                                                     {isAdvancedLocalModifying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paintbrush className="w-4 h-4" />}
@@ -11865,7 +12066,7 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                                                 <button
                                                     type="button"
                                                     className="flex-1 bg-primary/20 hover:bg-primary/30 text-primary border-none py-6 flex flex-col items-center justify-center py-2 h-auto min-h-12 rounded-md"
-                                                    disabled={!String(viewingEntity?.image_url || '').trim() || isAdvancedLocalModifying || generating}
+                                                    disabled={!String(viewingEntity?.image_url || '').trim() || isAdvancedLocalModifying || generating || cameraAdjustBusy}
                                                     onClick={() => { void submitAssetQualityRegen(viewingEntity); }}
                                                 >
                                                     <div className="flex items-center gap-2">
@@ -11905,14 +12106,25 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                                         </button>
                                         <button
                                             onClick={() => { openWhiteModelPreview(viewingEntity); }}
-                                            disabled={!whiteModelReferenceUrl(viewingEntity)}
+                                            disabled={!whiteModelPaintUrl(viewingEntity)}
                                             className="px-4 py-2 bg-white/10 hover:bg-white/15 text-white rounded-md text-sm font-bold transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                                            title={whiteModelReferenceUrl(viewingEntity)
+                                            title={whiteModelPaintUrl(viewingEntity)
                                                 ? t('查看白模', 'View white model')
                                                 : t('还没有白模', 'No white model yet')}
                                         >
                                             <Eye size={16} />
                                             {t('查看白模', 'View white model')}
+                                        </button>
+                                        <button
+                                            onClick={() => { openLayoutPlatePreview(viewingEntity); }}
+                                            disabled={!layoutPlateUrl(viewingEntity)}
+                                            className="px-4 py-2 bg-white/10 hover:bg-white/15 text-white rounded-md text-sm font-bold transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                                            title={layoutPlateUrl(viewingEntity)
+                                                ? t('查看布局', 'View layout plate')
+                                                : t('还没有布局板', 'No layout plate yet')}
+                                        >
+                                            <PanelsTopLeft size={16} />
+                                            {t('查看布局', 'View layout')}
                                         </button>
                                         <label className="flex items-center gap-2 px-2 text-sm text-white cursor-pointer">
                                             <input
@@ -12605,14 +12817,25 @@ export const SubjectLibrary = ({ projectId, project, currentEpisode, episodes = 
                                                 </button>
                                                 <button
                                                     onClick={() => { openWhiteModelPreview(selectedEntity); }}
-                                                    disabled={!whiteModelReferenceUrl(selectedEntity)}
+                                                    disabled={!whiteModelPaintUrl(selectedEntity)}
                                                     className="flex items-center space-x-2 bg-white/10 text-white px-4 py-2 rounded-lg font-bold hover:bg-white/15 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                                                    title={whiteModelReferenceUrl(selectedEntity)
+                                                    title={whiteModelPaintUrl(selectedEntity)
                                                         ? t('查看白模', 'View white model')
                                                         : t('还没有白模', 'No white model yet')}
                                                 >
                                                     <Eye size={18} />
                                                     <span>{t('查看白模', 'View white model')}</span>
+                                                </button>
+                                                <button
+                                                    onClick={() => { openLayoutPlatePreview(selectedEntity); }}
+                                                    disabled={!layoutPlateUrl(selectedEntity)}
+                                                    className="flex items-center space-x-2 bg-white/10 text-white px-4 py-2 rounded-lg font-bold hover:bg-white/15 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                                                    title={layoutPlateUrl(selectedEntity)
+                                                        ? t('查看布局', 'View layout plate')
+                                                        : t('还没有布局板', 'No layout plate yet')}
+                                                >
+                                                    <PanelsTopLeft size={18} />
+                                                    <span>{t('查看布局', 'View layout')}</span>
                                                 </button>
                                                 <label className="flex items-center gap-2 px-2 text-sm text-white cursor-pointer">
                                                     <input

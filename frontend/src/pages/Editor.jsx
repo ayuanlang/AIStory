@@ -2078,13 +2078,25 @@ const Editor = ({
             }
             if (nameEn) {
                 const key = normalizeEntityKey(t, nameEn);
-                existingEntityMap.set(key, preferCurrentEpisodeEntity(existingEntityMap.get(key), e));
+                const prev = existingEntityMap.get(key);
+                const sameRegisteredName = prev && normalizeEntityToken(prev.name) === normalizeEntityToken(name);
+                if (!prev || sameRegisteredName) {
+                    existingEntityMap.set(key, preferCurrentEpisodeEntity(prev, e));
+                }
             }
         }
-        // Cross-episode reuse: same name, prior non-deleted episode (episode number < current).
-        const pickCrossEpisodeReuseEntity = (type, name, nameEn) => {
+        const findExistingSubject = (type, entityName, entityNameEn) => {
+            const byName = existingEntityMap.get(normalizeEntityKey(type, entityName)) || null;
+            if (byName) return byName;
+            if (!entityNameEn) return null;
+            const byEn = existingEntityMap.get(normalizeEntityKey(type, entityNameEn)) || null;
+            if (!byEn) return null;
+            return normalizeEntityToken(byEn.name) === normalizeEntityToken(entityName) ? byEn : null;
+        };
+        // Cross-episode reuse: same registered name, prior non-deleted episode (episode number < current).
+        const pickCrossEpisodeReuseEntity = (type, name, _nameEn) => {
             const keys = new Set(
-                [name, nameEn]
+                [name]
                     .map((item) => (item ? normalizeEntityKey(type, item) : ''))
                     .filter(Boolean)
             );
@@ -2092,7 +2104,7 @@ const Editor = ({
             const matches = (existingEntities || []).filter((entity) => {
                 if (!isActiveEntityRow(entity) || !isPriorEpisodeSubject(entity)) return false;
                 if (canonicalSubjectType(entity?.type) !== type) return false;
-                const entityKeys = [entity?.name, entity?.name_en]
+                const entityKeys = [entity?.name]
                     .map((item) => (item ? normalizeEntityKey(type, item) : ''))
                     .filter(Boolean);
                 return entityKeys.some((key) => keys.has(key));
@@ -2253,7 +2265,7 @@ const Editor = ({
                                 recordFailedSubject('character', entityNameEn || '(unnamed)', entityNameEn, 'missing_name');
                                 continue;
                              }
-                            const existingForName = existingEntityMap.get(normalizeEntityKey('character', entityName)) || (entityNameEn ? existingEntityMap.get(normalizeEntityKey('character', entityNameEn)) : null);
+                            const existingForName = findExistingSubject('character', entityName, entityNameEn);
                             if (existingForName && isSameEpisodeSubject(existingForName) && !shouldOverwriteExistingSubjects) {
                                 logSkippedExistingSubject('character', entityName, entityNameEn);
                                 continue;
@@ -2359,7 +2371,7 @@ const Editor = ({
                                 recordFailedSubject('prop', entityNameEn || '(unnamed)', entityNameEn, 'missing_name');
                                 continue;
                              }
-                             const existingPropForName = existingEntityMap.get(normalizeEntityKey('prop', entityName)) || (entityNameEn ? existingEntityMap.get(normalizeEntityKey('prop', entityNameEn)) : null);
+                             const existingPropForName = findExistingSubject('prop', entityName, entityNameEn);
                              if (existingPropForName && isSameEpisodeSubject(existingPropForName) && !shouldOverwriteExistingSubjects) {
                                     logSkippedExistingSubject('prop', entityName, entityNameEn);
                                     continue;
@@ -2455,7 +2467,7 @@ const Editor = ({
                                 recordFailedSubject('environment', entityNameEn || '(unnamed)', entityNameEn, 'missing_name');
                                 continue;
                              }
-                             const existingEnvForName = existingEntityMap.get(normalizeEntityKey('environment', entityName)) || (entityNameEn ? existingEntityMap.get(normalizeEntityKey('environment', entityNameEn)) : null);
+                             const existingEnvForName = findExistingSubject('environment', entityName, entityNameEn);
                              if (existingEnvForName && isSameEpisodeSubject(existingEnvForName) && !shouldOverwriteExistingSubjects) {
                                     logSkippedExistingSubject('environment', entityName, entityNameEn);
                                     continue;
@@ -2560,8 +2572,7 @@ const Editor = ({
                                 recordFailedSubject('poster', entityNameEn || '(unnamed)', entityNameEn, 'missing_name');
                                 continue;
                              }
-                             const existingPoster = existingEntityMap.get(normalizeEntityKey('poster', entityName))
-                                || (entityNameEn ? existingEntityMap.get(normalizeEntityKey('poster', entityNameEn)) : null)
+                             const existingPoster = findExistingSubject('poster', entityName, entityNameEn)
                                 || (shouldOverwritePoster
                                     ? (knownEntities.find((item) => {
                                         if (canonicalSubjectType(item?.type) !== 'poster') return false;

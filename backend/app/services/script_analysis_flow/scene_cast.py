@@ -812,3 +812,143 @@ def build_scene_entity_token_brief(
     if plate_rows:
         body = f"{body}\n\n【名牌标签】\n" + "\n".join(plate_rows)
     return wrap_injection_section("本场角色道具白名单", body)
+
+
+_BODY_TABLE = (
+    ("幼童", "", 0.95, 0.85, 0.24, 0.14, 0.28, 0.67),
+    ("儿童", "", 1.15, 1.05, 0.28, 0.16, 0.35, 0.80),
+    ("少年", "男", 1.65, 1.54, 0.38, 0.20, 0.48, 1.17),
+    ("少年", "女", 1.60, 1.49, 0.35, 0.18, 0.46, 1.14),
+    ("青年", "女", 1.80, 1.68, 0.38, 0.22, 0.52, 1.28),
+    ("中年", "女", 1.80, 1.68, 0.38, 0.22, 0.52, 1.28),
+    ("青年", "男", 1.90, 1.78, 0.46, 0.25, 0.55, 1.35),
+    ("中年", "男", 1.90, 1.78, 0.46, 0.25, 0.55, 1.35),
+    ("老年", "女", 1.60, 1.48, 0.36, 0.22, 0.46, 1.14),
+    ("老年", "男", 1.70, 1.58, 0.42, 0.24, 0.48, 1.22),
+)
+_NO_HUMAN_MASS = {"宠物", "法相", "化形", "巨物", "神兽"}
+
+
+def _meter_value(record_text: str, key: str) -> Optional[float]:
+    match = re.search(
+        rf"(?<![身坐胸腰眼膝沿]){re.escape(key)}\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(米|m|厘米|cm)?"
+        if key == "高"
+        else rf"{re.escape(key)}\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(米|m|厘米|cm)?",
+        str(record_text or ""),
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = (match.group(2) or "").lower()
+    if unit in {"厘米", "cm"} or (key == "身高" and number > 3):
+        number = number / 100.0
+    return number
+
+
+def _format_meter(value: Optional[float]) -> str:
+    if value is None:
+        return "缺"
+    return f"{value:.2f}米"
+
+
+def _body_row(age: str, gender: str) -> Optional[tuple]:
+    age_token = _clean(age)
+    gender_token = _clean(gender)
+    if gender_token in {"", "混合", "无"}:
+        gender_token = "男"
+    for row_age, row_gender, *_rest in _BODY_TABLE:
+        if row_age == age_token and (not row_gender or row_gender == gender_token):
+            return (row_age, row_gender, *_rest)
+    return None
+
+
+def _human_mass_suppressed(record_text: str) -> bool:
+    kind = _field_token(record_text, "实体类")
+    scale = _field_token(record_text, "尺度档")
+    bulk = _field_token(record_text, "体量")
+    return kind in _NO_HUMAN_MASS or scale in {"庞大", "极小"} or bulk == "无"
+
+
+def _character_box_line(name: str, record_text: str) -> str:
+    if _human_mass_suppressed(record_text):
+        return f"CHAR:[@{name}]｜有朝向=是｜体量=无"
+    row = _body_row(_field_token(record_text, "年龄档"), _field_token(record_text, "性别"))
+    defaults = {
+        "身高": row[2] if row else None,
+        "眼高": row[3] if row else None,
+        "肩宽": row[4] if row else None,
+        "胸厚": row[5] if row else None,
+        "膝高": row[6] if row else None,
+        "坐高": row[7] if row else None,
+    }
+    locked = {key: _meter_value(record_text, key) for key in defaults}
+    for key, value in locked.items():
+        if value is not None:
+            defaults[key] = value
+    if locked["坐高"] is None and defaults["身高"] is not None and defaults["膝高"] is not None:
+        defaults["坐高"] = round(defaults["身高"] - defaults["膝高"], 2)
+    parts = [f"CHAR:[@{name}]", "有朝向=是"]
+    for key in ("身高", "坐高", "肩宽", "胸厚", "眼高", "膝高"):
+        parts.append(f"{key}={_format_meter(defaults[key])}")
+    return "｜".join(parts)
+
+
+def _prop_box_line(name: str, record_text: str) -> str:
+    face = _field_token(record_text, "正面")
+    directed = _field_token(record_text, "有朝向")
+    if directed not in {"是", "否"}:
+        if face == "无":
+            directed = "否"
+        elif face:
+            directed = "是"
+        else:
+            directed = "缺"
+    width = _meter_value(record_text, "沿宽")
+    depth = _meter_value(record_text, "沿深")
+    height = _meter_value(record_text, "高")
+    return (
+        f"PROP:[{name}]｜有朝向={directed}｜沿宽={_format_meter(width)}"
+        f"｜沿深={_format_meter(depth)}｜高={_format_meter(height)}"
+    )
+
+
+def _scene_measure_names(script: str, scene_id: str, scene_text: str) -> Dict[str, List[str]]:
+    cast = extract_scene_cast_block(script, scene_id) or extract_legacy_scene_cast_lines(scene_text or script)
+    names = scene_cast_token_names(cast)
+    characters = list(names.get("characters") or [])
+    props = list(names.get("props") or [])
+    if characters or props:
+        return {"characters": characters, "props": props}
+    present = str(scene_text or "")
+    char_names = _names_from_extract_items(extract_char_extract_blocks(script), CHAR_ITEM_PATTERN)
+    prop_names = _names_from_extract_items(extract_prop_extract_blocks(script), PROP_ITEM_PATTERN)
+    return {
+        "characters": [name for name in char_names if name and name in present],
+        "props": [name for name in prop_names if name and name in present],
+    }
+
+
+def build_scene_box_measure_injection(full_script: str, scene_id: str, scene_text: str = "") -> str:
+    """Sizes and facing flags for this scene, copied into the white-model boxes."""
+    script = str(full_script or "")
+    names = _scene_measure_names(script, scene_id, scene_text)
+    characters = names.get("characters") or []
+    props = names.get("props") or []
+    if not characters and not props:
+        return ""
+    char_records = {rec.get("name") or "": rec.get("text") or "" for rec in parse_char_extract_records(script)}
+    prop_records = {rec.get("name") or "": rec.get("text") or "" for rec in _parse_prop_records(script)}
+    lines = [
+        "【本场盒体量】",
+        "人盒和件盒的沿东、沿北、高只抄下面的米。",
+        "面朝北或南：沿东=肩宽，沿北=胸厚。面朝东或西对调。站着高=身高，坐着高=坐高。",
+        "件：有朝向=否时沿东=沿宽、沿北=沿深，不对调。有朝向=是时，朝北或朝南沿东=沿宽、沿北=沿深，朝东或朝西对调，朝上两轴不改。",
+        "写缺的轴不自造，不改成 0.45、0.25、1.25、1.70。",
+    ]
+    for name in characters:
+        lines.append(_character_box_line(name, char_records.get(name, "")))
+    for name in props:
+        lines.append(_prop_box_line(name, prop_records.get(name, "")))
+    return wrap_injection_section("本场盒体量", "\n".join(lines))
+

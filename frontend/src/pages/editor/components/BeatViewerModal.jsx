@@ -15,8 +15,10 @@ import {
     readSubskillResultsContent,
     shotOptionLabel,
     shotsCoveringBeat,
+    splitLayoutBeat,
     splitStagingBeat,
 } from '../beatViewer';
+import { fetchBeatWhiteModel, generateBeatWhiteModel } from '../../../services/api';
 
 const nodeTitle = (node, t) => t(node.zh, node.en);
 
@@ -130,10 +132,35 @@ const StagingBeatBody = ({ beat, t }) => {
     );
 };
 
+const LayoutBeatBody = ({ beat, t }) => {
+    const parts = splitLayoutBeat(beat?.body || '');
+    if (!parts.map) return <ReadBlock text={beat?.body || ''} />;
+    const sections = [
+        { key: 'prose', label: t('拍文', 'Beat text'), text: parts.prose },
+        { key: 'map', label: '【角色道具世界分布图】', text: parts.map },
+    ].filter((section) => section.text);
+    return (
+        <div className="flex flex-col gap-3">
+            {sections.map((section) => (
+                <div key={section.key} className="rounded-lg border border-white/10 bg-white/[0.03]">
+                    <div className="border-b border-white/10 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-sky-200/90">
+                        {section.label}
+                    </div>
+                    <div className="px-3 py-2">
+                        <ReadBlock text={section.text} />
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+};
+
 const BeatBody = ({ node, beat, t }) => (
     node.key === 'staging'
         ? <StagingBeatBody beat={beat} t={t} />
-        : <ReadBlock text={beat.body} />
+        : node.key === 'layout'
+            ? <LayoutBeatBody beat={beat} t={t} />
+            : <ReadBlock text={beat.body} />
 );
 
 const NodeColumn = ({ node, entries, sceneHasText, shotWithoutBeat, t }) => {
@@ -315,6 +342,10 @@ export default function BeatViewerModal({
     const [shots, setShots] = useState([]);
     const [shotsStatus, setShotsStatus] = useState('idle');
     const [whiteModelOpen, setWhiteModelOpen] = useState(false);
+    const [whiteModelBeatOnly, setWhiteModelBeatOnly] = useState(false);
+    const [beatModel, setBeatModel] = useState(null);
+    const [beatModelBusy, setBeatModelBusy] = useState('');
+    const [beatModelError, setBeatModelError] = useState('');
 
     useEffect(() => {
         if (!open || typeof onRefreshEntities !== 'function') return undefined;
@@ -364,6 +395,22 @@ export default function BeatViewerModal({
     useEffect(() => {
         setWhiteModelOpen(false);
     }, [sceneId]);
+
+    useEffect(() => {
+        if (!open || !episodeId || !sceneId || !beatId || beatId === WHOLE_NODE_BEAT_ID) {
+            setBeatModel(null);
+            return undefined;
+        }
+        let cancelled = false;
+        fetchBeatWhiteModel(episodeId, sceneId, beatId)
+            .then((row) => {
+                if (!cancelled) setBeatModel(row && typeof row === 'object' ? row : null);
+            })
+            .catch(() => {
+                if (!cancelled) setBeatModel(null);
+            });
+        return () => { cancelled = true; };
+    }, [beatId, episodeId, open, sceneId, whiteModelOpen]);
 
     useEffect(() => {
         if (!scene) {
@@ -447,6 +494,30 @@ export default function BeatViewerModal({
         const next = shots[shotIndex + delta];
         if (next) chooseShot(next.key);
     };
+    const beatReady = Boolean(episodeId && sceneId && beatId && beatId !== WHOLE_NODE_BEAT_ID);
+    const generateBeatModel = async (kind) => {
+        if (!beatReady || beatModelBusy) return;
+        setBeatModelBusy(kind);
+        setBeatModelError('');
+        try {
+            const row = await generateBeatWhiteModel(episodeId, sceneId, beatId, kind);
+            setBeatModel(row && typeof row === 'object' ? row : null);
+            setWhiteModelBeatOnly(true);
+            setWhiteModelOpen(true);
+        } catch (error) {
+            const detail = error?.response?.data?.detail || error?.message || String(error);
+            setBeatModelError(typeof detail === 'string' ? detail : JSON.stringify(detail));
+        } finally {
+            setBeatModelBusy('');
+        }
+    };
+    const beatPhysicalUrl = String(beatModel?.physical_url || '').trim();
+    const beatClayUrl = String(beatModel?.clay_url || '').trim();
+    const beatMotionUrl = String(beatModel?.motion_url || '').trim();
+    const beatPhysicalAt = String(beatModel?.physical_at || '').trim();
+    const beatClayAt = String(beatModel?.clay_at || '').trim();
+    const beatMotionAt = String(beatModel?.motion_at || '').trim();
+    const whiteModelAt = beatClayAt || beatPhysicalAt;
     const shotWhiteModels = displayShots.flatMap((shot) => (
         (Array.isArray(shot.whiteModels) ? shot.whiteModels : []).map((sheet) => ({
             ...sheet,
@@ -543,6 +614,7 @@ export default function BeatViewerModal({
                                         // Keep the clips already loaded for this scene.
                                     }
                                 }
+                                setWhiteModelBeatOnly(false);
                                 setWhiteModelOpen(true);
                             }}
                             disabled={!canViewWhiteModel}
@@ -593,7 +665,39 @@ export default function BeatViewerModal({
                             {t('下一拍', 'Next')}
                             <ChevronRight className="h-3.5 w-3.5" />
                         </button>
+                        <button
+                            type="button"
+                            onClick={() => generateBeatModel('physical')}
+                            disabled={!beatReady || Boolean(beatModelBusy)}
+                            title={t('在资产环境的布局板上加这一拍的角色和道具', 'Add this beat’s characters and props on the environment layout board')}
+                            className="inline-flex h-9 items-center rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 text-xs font-bold text-sky-100 transition-colors hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                            {beatModelBusy === 'physical' ? t('生成中', 'Generating') : t('物理建置', 'Physical plate')}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => generateBeatModel('clay')}
+                            disabled={!beatReady || Boolean(beatModelBusy)}
+                            title={t('按拍摄编排的机位，对这一拍的物理建置做拍摄', 'Shoot this beat’s physical plate with the locked camera')}
+                            className="inline-flex h-9 items-center rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 text-xs font-bold text-sky-100 transition-colors hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                            {beatModelBusy === 'clay' ? t('生成中', 'Generating') : t('节拍白膜', 'Beat clay')}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setWhiteModelBeatOnly(true);
+                                setWhiteModelOpen(true);
+                            }}
+                            disabled={!beatPhysicalUrl && !beatClayUrl}
+                            className="inline-flex h-9 items-center rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-bold text-white/80 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                            {t('查看本拍', 'View beat')}
+                        </button>
                     </div>
+                    {beatModelError ? (
+                        <div className="w-full text-[11px] leading-5 text-amber-200/90">{beatModelError}</div>
+                    ) : null}
                     <label className="flex min-w-[240px] flex-[1.3] flex-col gap-1 text-[10px] font-semibold tracking-wide text-white/45">
                         {t('分镜', 'Shot')}
                         <select
@@ -682,14 +786,19 @@ export default function BeatViewerModal({
                     }}
                 >
                     <div
-                        className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#161616] shadow-2xl"
+                        className="flex max-h-[88vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#161616] shadow-2xl"
                         onClick={(event) => event.stopPropagation()}
                     >
                         <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
                             <div className="min-w-0">
-                                <div className="truncate text-sm font-bold text-white">
-                                    {t('白模', 'White model')}
-                                    {scene?.name ? ` · ${scene.name}` : (scene?.sceneId ? ` · ${scene.sceneId}` : '')}
+                                <div className="flex min-w-0 items-baseline gap-2">
+                                    <div className="truncate text-sm font-bold text-white">
+                                        {t('白模', 'White model')}
+                                        {scene?.name ? ` · ${scene.name}` : (scene?.sceneId ? ` · ${scene.sceneId}` : '')}
+                                    </div>
+                                    {whiteModelAt ? (
+                                        <div className="shrink-0 text-sm font-bold text-white">{whiteModelAt}</div>
+                                    ) : null}
                                 </div>
                                 <div className="text-[11px] text-white/40">
                                     {shotWhiteModels.length
@@ -707,7 +816,72 @@ export default function BeatViewerModal({
                             </button>
                         </div>
                         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-                            {whiteModelSheets.map((sheet) => {
+                            {[
+                                beatClayUrl ? {
+                                    key: 'clay',
+                                    url: beatClayUrl,
+                                    script: String(beatModel?.clay_blender || ''),
+                                    caption: t(
+                                        `Beat ${beatId} · 节拍白膜${beatClayAt ? ` · ${beatClayAt}` : ''}`,
+                                        `Beat ${beatId} · clay${beatClayAt ? ` · ${beatClayAt}` : ''}`,
+                                    ),
+                                } : null,
+                                beatMotionUrl ? {
+                                    key: 'motion',
+                                    url: beatMotionUrl,
+                                    video: true,
+                                    script: String(beatModel?.motion_script || ''),
+                                    caption: t(
+                                        `Beat ${beatId} · 走位动画${beatMotionAt ? ` · ${beatMotionAt}` : ''}`,
+                                        `Beat ${beatId} · walk${beatMotionAt ? ` · ${beatMotionAt}` : ''}`,
+                                    ),
+                                } : null,
+                                beatPhysicalUrl ? {
+                                    key: 'physical',
+                                    url: beatPhysicalUrl,
+                                    script: String(beatModel?.physical_blender || ''),
+                                    caption: beatModel?.reused
+                                        ? t(
+                                            `Beat ${beatId} · 物理建置 · 沿用上一拍${beatPhysicalAt ? ` · ${beatPhysicalAt}` : ''}`,
+                                            `Beat ${beatId} · physical plate · previous beat${beatPhysicalAt ? ` · ${beatPhysicalAt}` : ''}`,
+                                        )
+                                        : t(
+                                            `Beat ${beatId} · 物理建置${beatPhysicalAt ? ` · ${beatPhysicalAt}` : ''}`,
+                                            `Beat ${beatId} · physical plate${beatPhysicalAt ? ` · ${beatPhysicalAt}` : ''}`,
+                                        ),
+                                } : null,
+                            ].filter(Boolean).map((sheet) => {
+                                const full = absoluteMediaUrl(sheet.url);
+                                return (
+                                    <figure key={sheet.key} className="m-0">
+                                        <figcaption className="mb-2 text-xs font-semibold text-white/70">{sheet.caption}</figcaption>
+                                        <div className="grid items-start gap-3 lg:grid-cols-2">
+                                            {sheet.video ? (
+                                                <video
+                                                    key={full}
+                                                    src={full}
+                                                    controls
+                                                    playsInline
+                                                    className="max-h-[70vh] w-full rounded-lg border border-white/10 bg-black"
+                                                />
+                                            ) : (
+                                            <a href={full} target="_blank" rel="noreferrer" className="block min-w-0">
+                                                <img
+                                                    key={full}
+                                                    src={full}
+                                                    alt={sheet.caption}
+                                                    className="max-h-[70vh] w-full rounded-lg border border-white/10 bg-white object-contain"
+                                                />
+                                            </a>
+                                            )}
+                                            <pre className="m-0 max-h-[70vh] min-w-0 overflow-auto whitespace-pre rounded-lg border border-white/10 bg-black/50 p-3 font-mono text-[11px] leading-5 text-white/75">
+                                                {sheet.script || t('这一张还没有执行脚本。重新生成后，当次交给 Blender 的脚本会出现在这里。', 'This image has no executed script yet. Generate it again and the Blender script from that run appears here.')}
+                                            </pre>
+                                        </div>
+                                    </figure>
+                                );
+                            })}
+                            {(whiteModelBeatOnly ? [] : whiteModelSheets).map((sheet) => {
                                 const url = String(sheet.image_url || '').trim();
                                 const full = absoluteMediaUrl(url);
                                 return (
@@ -728,7 +902,7 @@ export default function BeatViewerModal({
                             })}
                             {shotWhiteModels.map((sheet) => {
                                 const full = absoluteMediaUrl(sheet.url);
-                                const caption = `${sheet.shotId || t('分镜', 'Shot')}${sheet.name ? ` · ${sheet.name}` : ''}`;
+                                const caption = `${sheet.shotId || t('分镜', 'Shot')} · ${sheet.kind === 'still' ? t('静图', 'Still') : t('动画', 'Clip')}${sheet.name ? ` · ${sheet.name}` : ''}`;
                                 return (
                                     <figure key={`shot-${sheet.shotId}-${sheet.url}`} className="m-0">
                                         <figcaption className="mb-2 text-xs font-semibold text-white/70">{caption}</figcaption>

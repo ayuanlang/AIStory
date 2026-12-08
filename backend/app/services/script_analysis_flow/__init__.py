@@ -104,6 +104,7 @@ from .prop_asset_brief import (
     splice_prop_extract_into_script,
 )
 from .scene_cast import (
+    build_scene_box_measure_injection,
     build_scene_entity_token_brief,
     extract_scene_cast_block,
     extract_scene_cast_blocks,
@@ -2089,10 +2090,12 @@ def _strip_beat_boundary_markers(beats_text: str) -> str:
 
 
 def _paired_beat_notes_re(name: str) -> re.Pattern:
+    heading = rf"(?:【[ \t]*{name}[ \t]*】|\[{name}\])"
+    closing = rf"(?:【[ \t]*{name}结束[ \t]*】|\[{name}结束\])"
     return re.compile(
-        rf"(?:^|\n)[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*【[ \t]*{name}[ \t]*】[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*\n"
+        rf"(?:^|\n)[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*{heading}[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*\n"
         rf"[\s\S]*?"
-        rf"(?:^|\n)[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*【[ \t]*{name}结束[ \t]*】[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*(?=\n|$)",
+        rf"(?:^|\n)[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*{closing}[ \t]*(?:─{{2,}}|-{{2,}})?[ \t]*(?=\n|$)",
         re.IGNORECASE,
     )
 
@@ -2105,7 +2108,9 @@ def strip_beat_transition_notes_from_script(script_text: str) -> str:
     """Remove paired Stage 1 analysis blocks before workspace / Stage 2.x / storyboard.
 
     Strips both 【场记分析】…【场记分析结束】 (field-level or per-beat)
-    and legacy 【Beat切换说明】…【Beat切换说明结束】. Unclosed blocks
+    and legacy 【Beat切换说明】…【Beat切换说明结束】.
+    Halfwidth [场记分析]…[场记分析结束] is the same closer.
+    Unclosed blocks
     are left untouched (never greedy-eat past SCENE/BEAT markers).
     """
     text = str(script_text or "").replace("\r\n", "\n")
@@ -3232,6 +3237,43 @@ def _probe_storyboard_workspace(
         return False, dict(empty)
 
 
+def fail_pipeline_nodes_orphaned_by_restart(db: Session) -> int:
+    """A new process does not own the previous process's running LLM nodes.
+
+    Those rows stay on 已开始 after a reload even though the model call died
+    with the old process. Queued rows are still waiting for a later call.
+    """
+    if ScriptProgressPipelineNode is None:
+        return 0
+    now_iso = now_bj_iso()
+    rows = (
+        db.query(ScriptProgressPipelineNode)
+        .filter(ScriptProgressPipelineNode.status == "running")
+        .limit(300)
+        .all()
+    )
+    failed = 0
+    reason = "进程在模型请求发出前退出，请再重跑一次。"
+    for row in rows:
+        node_name = str(getattr(row, "node_name", "") or "").strip()
+        if node_name in _FRONTEND_OWNED_STORYBOARD_NODES:
+            continue
+        meta = dict(row.runtime_meta or {}) if isinstance(getattr(row, "runtime_meta", None), dict) else {}
+        meta["business_event"] = "interrupted"
+        meta["business_reason"] = reason
+        row.status = "failed"
+        row.last_error_code = "PROCESS_RESTART"
+        row.last_error_message = reason
+        row.runtime_meta = meta
+        row.ended_at = now_iso
+        row.updated_at = now_iso
+        failed += 1
+    if failed:
+        db.commit()
+        logger.warning("[progress] failed %s running node(s) left by the previous process", failed)
+    return failed
+
+
 def finalize_stale_pipeline_nodes(
     db: Session,
     *,
@@ -3853,6 +3895,7 @@ __all__ = [
     "prop_extract_has_items",
     "replace_prop_extract_in_script",
     "splice_prop_extract_into_script",
+    "build_scene_box_measure_injection",
     "build_scene_entity_token_brief",
     "extract_scene_cast_block",
     "extract_scene_cast_blocks",

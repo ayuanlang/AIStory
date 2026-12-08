@@ -50,7 +50,9 @@ def test_grsai_asset_submit_payload_uses_4k(monkeypatch):
     captured = {}
 
     async def _fake_submit(endpoint, payload, *args, **kwargs):
+        captured["endpoint"] = endpoint
         captured["payload"] = dict(payload)
+        captured["poll_method"] = kwargs.get("poll_method")
         return {"url": "https://cdn.example.com/asset.png", "metadata": {}}
 
     monkeypatch.setattr(service, "_submit_and_poll_grsai", _fake_submit)
@@ -83,10 +85,61 @@ def test_grsai_asset_submit_payload_uses_4k(monkeypatch):
 
     vip = asyncio.run(_run("gpt-image-2-vip", "prop", "1K"))
     assert vip["size"] == "3840x2160"
-    assert "aspectRatio" not in vip
+    assert "images" not in vip
+    assert captured["endpoint"].endswith("/v1/draw/nano-banana")
+    assert captured.get("poll_method") in {None, "POST"}
 
     shot = asyncio.run(_run("nano-banana-pro", "start_frame", "2K"))
     assert shot["imageSize"] == "2K"
 
     other = asyncio.run(_run("nano-banana-fast", "subject", "1K"))
     assert other["imageSize"] == "1K"
+
+
+def test_gpt_image_reference_stays_in_urls_on_the_draw_endpoint(monkeypatch):
+    service = _service()
+    captured = {}
+
+    async def _fake_submit(endpoint, payload, *args, **kwargs):
+        captured["endpoint"] = endpoint
+        captured["result_url"] = args[1] if len(args) > 1 else kwargs.get("result_url")
+        captured["payload"] = dict(payload)
+        captured["poll_method"] = kwargs.get("poll_method")
+        return {"url": "https://cdn.example.com/asset.png", "metadata": {}}
+
+    async def _fake_ref(url, **kwargs):
+        return url
+
+    recorded = {}
+
+    def _record(snapshot):
+        recorded["snapshot"] = snapshot
+
+    monkeypatch.setattr(service, "_submit_and_poll_grsai", _fake_submit)
+    monkeypatch.setattr(service, "_resolve_ref_for_api_async", _fake_ref)
+
+    asyncio.run(service._handle_grsai_generation(
+        "image",
+        "color this room",
+        {
+            "api_key": "test-key",
+            "model": "gpt-image-2.5",
+            "base_url": "https://grsai.dakka.com.cn",
+            "config": {
+                "endpoint": "https://grsai.dakka.com.cn/v1/draw/completions",
+                "_provider_payload_callback": _record,
+            },
+        },
+        ref_image=["https://cdn.example/clay.png"],
+        aspect_ratio="16:9",
+    ))
+
+    assert captured["endpoint"] == "https://grsai.dakka.com.cn/v1/draw/completions"
+    assert captured["payload"]["urls"] == ["https://cdn.example/clay.png"]
+    assert recorded["snapshot"]["payload"]["urls"] == ["https://cdn.example/clay.png"]
+    assert recorded["snapshot"]["url"] == captured["endpoint"]
+    assert recorded["snapshot"]["final_submit"] is True
+    assert "images" not in captured["payload"]
+    assert captured["payload"]["aspectRatio"] == "1672x941"
+    assert captured["payload"]["shutProgress"] is False
+    assert captured["poll_method"] == "POST"

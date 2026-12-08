@@ -937,8 +937,19 @@ const storyboardProgressToNodeStatus = (itemStatus) => {
     const key = String(itemStatus || '').trim().toLowerCase();
     if (key === 'completed') return 'success';
     if (key === 'failed') return 'failed';
-    if (STORYBOARD_IN_FLIGHT_STATUSES.includes(key) || isStoryboardWaitingStatus(key)) return 'running';
+    // Parked import/ENV waits are not a shot-generation start. Mapping them to
+    // running made the diagnostics log say 分镜生成已开始 while no request was sent.
+    if (isStoryboardWaitingStatus(key)) return 'queued';
+    if (STORYBOARD_IN_FLIGHT_STATUSES.includes(key)) return 'running';
     return '';
+};
+
+const isCancelledStoryboardPipelineNode = (node) => {
+    const status = String(node?.status || '').trim().toLowerCase();
+    if (status !== 'failed' && status !== 'canceled' && status !== 'cancelled') return false;
+    const event = String(node?.runtime_meta?.business_event || '').trim().toLowerCase();
+    const code = String(node?.last_error_code || '').trim();
+    return event === 'cancelled' || code === 'ANALYSIS_CANCELLED';
 };
 
 /** Drop leftover storyboard success that this run has not completed. Keep this-run persist. */
@@ -1020,7 +1031,25 @@ const applyStoryboardProgressToNode = (node, item) => {
     const itemStatus = String(item?.status || '').trim().toLowerCase();
     const nextStatus = storyboardProgressToNodeStatus(itemStatus);
     if (!nextStatus) return node;
+    // A late park must not revive a node the user just cancelled.
+    if (isCancelledStoryboardPipelineNode(node) && nextStatus !== 'success' && nextStatus !== 'failed') {
+        return node;
+    }
     if (nextStatus === 'failed') return applyStoryboardProgressFailureToNode(node, item);
+    if (nextStatus === 'queued') {
+        const prevMeta = node?.runtime_meta && typeof node.runtime_meta === 'object' ? node.runtime_meta : {};
+        const waitingImport = itemStatus === 'waiting_import';
+        return {
+            ...node,
+            status: 'queued',
+            runtime_meta: {
+                ...prevMeta,
+                business_event: 'queued',
+                business_reason: waitingImport ? '等待场景重新入库' : '等待环境资产',
+                current_step: itemStatus,
+            },
+        };
+    }
     if (nextStatus === 'success') {
         const prevMeta = node?.runtime_meta && typeof node.runtime_meta === 'object' ? node.runtime_meta : {};
         const shotCount = Number(item?.shotCount || item?.shot_count || prevMeta.shot_count || 0) || 0;
@@ -1135,7 +1164,9 @@ const overlayStoryboardPipelineNodesFromProgress = (nodes, progress, {
             runtime_meta: {
                 business_event: nextStatus === 'failed'
                     ? 'failed_from_frontend'
-                    : (nextStatus === 'success' ? 'applied_from_frontend' : 'started'),
+                    : (nextStatus === 'success'
+                        ? 'applied_from_frontend'
+                        : (nextStatus === 'queued' ? 'queued' : 'started')),
             },
         }, item));
     });
@@ -6298,10 +6329,16 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
         const resolved = (next && typeof next === 'object')
             ? next
             : { phase: 'idle', message: '' };
-        analysisFlowStatusRef.current = resolved;
         const phase = String(resolved?.phase || '').trim();
         const message = String(resolved?.message || '').trim();
         const highlightHint = String(resolved?.highlightHint || '').trim();
+        const prevPhase = String(prev?.phase || '').trim();
+        const prevMessage = String(prev?.message || '').trim();
+        const prevHint = String(prev?.highlightHint || '').trim();
+        if (prevPhase === phase && prevMessage === message && prevHint === highlightHint) {
+            return;
+        }
+        analysisFlowStatusRef.current = resolved;
         if (phase && phase !== 'idle' && message) {
             analysisFlowHistoryRef.current = appendAnalysisFlowHistoryEntry(
                 analysisFlowHistoryRef.current,
@@ -11901,6 +11938,19 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
     const updateStoryboardTaskItem = useCallback((markerSceneId, patch = {}) => {
         const incomingMarker = String(markerSceneId || '').trim();
         if (!incomingMarker) return EMPTY_STORYBOARD_TASK_PROGRESS;
+        const incomingStatus = String(patch?.status || '').trim().toLowerCase();
+        // Stop already cleared the panel. A kickoff that was awaiting fetchScenes
+        // must not park waiting_* afterwards and overlay 分镜生成 back to running.
+        if (
+            incomingStatus
+            && isStoryboardOpenProgressStatus(incomingStatus)
+            && isEpisodeAnalysisUserStopRequested(activeEpisode?.id, {
+                localStopRequested: analysisStopRequestedRef.current,
+                localStopReason: analysisStopReasonRef.current,
+            })
+        ) {
+            return normalizeStoryboardTaskProgress(storyboardTaskProgressRef.current);
+        }
         const stableMarker = canonicalizeSceneUnitId(
             incomingMarker,
             patch?.sceneOrder || deriveSceneOrderFromSceneId(incomingMarker),
@@ -12371,10 +12421,12 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
             return true;
         }
         let resumeThis = Boolean(resumeQueued);
-        // Parked waiting_env must fall through to isEnvironmentAssetDesignReady.
-        // Returning here while the ENV gate is still armed is what left 分镜
+        // Parked waits must fall through and re-check the gate.
+        // Returning here while the gate is still armed is what left 分镜
         // showing 已开始运行 with no ai_generate_shots request.
-        if (!force && priorIsSameScene && priorStatus === 'waiting_env') {
+        // waiting_import is included so a poller re-entry does not enqueue again
+        // and reprint 「场景刚被清空」 on every pass.
+        if (!force && priorIsSameScene && (priorStatus === 'waiting_env' || priorStatus === 'waiting_import')) {
             resumeThis = true;
         }
         // Identity-matched completed/failed must not be reopened as starting.
@@ -12508,13 +12560,24 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
                 return false;
             }
             const envReady = await isEnvironmentAssetDesignReady();
+            if (storyboardKickoffEpochBlocked(kickoffEpoch)) {
+                releaseKickoffClaim();
+                return false;
+            }
             if (!envReady) {
-                enqueuePendingStoryboardKickoff({
-                    markerSceneId: stableMarker,
-                    sceneOrder,
-                    importReport,
-                    dbSceneIdHint,
-                });
+                if (!resumeThis) {
+                    enqueuePendingStoryboardKickoff({
+                        markerSceneId: stableMarker,
+                        sceneOrder,
+                        importReport,
+                        dbSceneIdHint,
+                    });
+                }
+                const alreadyParked = priorIsSameScene && priorStatus === 'waiting_env';
+                if (alreadyParked) {
+                    clearFlightPromise();
+                    return false;
+                }
                 const waitingProgress = updateStoryboardTaskItem(stableMarker, {
                     sceneOrder,
                     status: 'waiting_env',
@@ -12564,9 +12627,14 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
             dbSceneIdHint,
             importReport,
         });
+        if (storyboardKickoffEpochBlocked(kickoffEpoch)) {
+            releaseKickoffClaim();
+            return false;
+        }
         if (!sceneEnvGate.ok && sceneEnvGate.reason === 'scene_not_found' && !force) {
             // Purge-then-reimport race: workspace row is gone for a few seconds.
             // Do not mark ENV-failed; release the claim so live import can kick off.
+            // A later poll of the same parked scene must not log or enqueue again.
             releaseKickoffClaim();
             if (!resumeThis) {
                 enqueuePendingStoryboardKickoff({
@@ -12575,6 +12643,9 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
                     importReport,
                     dbSceneIdHint,
                 });
+            }
+            if (priorIsSameScene && priorStatus === 'waiting_import') {
+                return false;
             }
             const waitingProgress = updateStoryboardTaskItem(stableMarker, {
                 sceneOrder,
@@ -12632,6 +12703,13 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
                     });
                 } else {
                     releaseKickoffClaim();
+                }
+                const alreadyParked = priorIsSameScene
+                    && priorStatus === 'waiting_env'
+                    && String(priorItem?.error || '').trim() === errMsg;
+                if (alreadyParked) {
+                    clearFlightPromise();
+                    return false;
                 }
                 const waitingProgress = updateStoryboardTaskItem(stableMarker, {
                     sceneOrder,
@@ -12695,6 +12773,10 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
         }
 
         let dbSceneId = await resolveDbSceneIdForMarker(dbSceneIdHint);
+        if (storyboardKickoffEpochBlocked(kickoffEpoch)) {
+            releaseKickoffClaim();
+            return false;
+        }
         if (!dbSceneId) {
             releaseKickoffClaim();
             if (!resumeThis) {
@@ -12704,6 +12786,9 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
                     importReport,
                     dbSceneIdHint,
                 });
+            }
+            if (priorIsSameScene && priorStatus === 'waiting_import') {
+                return false;
             }
             const waitingProgress = updateStoryboardTaskItem(stableMarker, {
                 sceneOrder,
@@ -13739,13 +13824,27 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
 
         const publishWaitingStatus = () => {
             const progress = progressForWait();
-            const waiting = Number(progress.waiting || 0);
             const queued = pendingQueueCount();
+            const itemList = Object.values(progress.items || {});
+            const waitingImport = itemList.filter((item) => (
+                String(item?.status || '').trim().toLowerCase() === 'waiting_import'
+            )).length;
+            const waitingEnv = itemList.filter((item) => (
+                String(item?.status || '').trim().toLowerCase() === 'waiting_env'
+            )).length;
+            const waitZh = [
+                waitingImport > 0 ? `等待入库 ${waitingImport}` : '',
+                waitingEnv > 0 ? `等待环境 ${waitingEnv}` : '',
+            ].filter(Boolean).join('，');
+            const waitEn = [
+                waitingImport > 0 ? `waiting import ${waitingImport}` : '',
+                waitingEnv > 0 ? `waiting env ${waitingEnv}` : '',
+            ].filter(Boolean).join(', ');
             setAnalysisFlowStatus({
                 phase: 'storyboard',
                 message: t(
-                    `正在等待分镜生成完成（已启动 ${progress.started}，完成 ${progress.completed}，失败 ${progress.failed}，运行中 ${progress.running}${waiting > 0 ? `，等待环境 ${waiting}` : ''}${queued > 0 ? `，排队 ${queued}` : ''}）...`,
-                    `Waiting for storyboard generation (started ${progress.started}, done ${progress.completed}, failed ${progress.failed}, running ${progress.running}${waiting > 0 ? `, waiting env ${waiting}` : ''}${queued > 0 ? `, queued ${queued}` : ''})...`
+                    `正在等待分镜生成完成（已启动 ${progress.started}，完成 ${progress.completed}，失败 ${progress.failed}，运行中 ${progress.running}${waitZh ? `，${waitZh}` : ''}${queued > 0 ? `，排队 ${queued}` : ''}）...`,
+                    `Waiting for storyboard generation (started ${progress.started}, done ${progress.completed}, failed ${progress.failed}, running ${progress.running}${waitEn ? `, ${waitEn}` : ''}${queued > 0 ? `, queued ${queued}` : ''})...`
                 ),
             });
             setAnalysisUiReport((prev) => ({
@@ -14009,6 +14108,18 @@ export const ScriptEditor = ({ activeEpisode, projectId, project, onUpdateScript
                 continue;
             }
             await new Promise((resolve) => setTimeout(resolve, pollMs));
+        }
+
+        const userStopped = isEpisodeAnalysisUserStopRequested(activeEpisode?.id, {
+            localStopRequested: analysisStopRequestedRef.current,
+            localStopReason: analysisStopReasonRef.current,
+        });
+        if (userStopped) {
+            return {
+                started: false,
+                stopped: true,
+                progress: progressForWait(),
+            };
         }
 
         // Settle leftover waiting_* so the analysis panel cannot hang forever after the
